@@ -96,7 +96,7 @@ namespace noa::signal::details {
                     auto filter_1d = filter(gid);
                     filter_value_type result{};
                     for (i32 idx = 0; idx < m_filter_size; ++idx)
-                        result += row[tid[1] + idx] * m_filter[idx];
+                        result += row[tid[1] + idx] * filter_1d[idx];
                     m_output[gid] = static_cast<output_value_type>(result);
                 }
             }
@@ -259,7 +259,7 @@ namespace noa::signal::details {
     ) {
         if (filter_depth.n_elements() <= 0 or R <= 2)
             filter_depth = nullptr;
-        if (filter_height.n_elements() <= 0 or R <= 2)
+        if (filter_height.n_elements() <= 0 or R <= 1)
             filter_height = nullptr;
         if (filter_width.n_elements() <= 0)
             filter_width = nullptr;
@@ -929,8 +929,8 @@ namespace noa::signal {
                     NOA_FWD(input), input_strides, NOA_FWD(output),
                     NOA_FWD(filter_depth), NOA_FWD(filter_height), NOA_FWD(filter_width),
                     NOA_FWD(buffer));
+                return;
             }
-            return;
         }
         panic("The border mode should be {} or {}, but got {}", Border::ZERO, Border::REFLECT, options.border);
     }
@@ -1069,8 +1069,8 @@ namespace noa::signal {
             if (options.border == Border::REFLECT) {
                 details::launch_convolve<RANK, OPTIONS, Border::REFLECT>(
                     NOA_FWD(input), input_strides, NOA_FWD(output), NOA_FWD(filter));
+                return;
             }
-            return;
         }
         panic("The border mode should be {} or {}, but got {}", Border::ZERO, Border::REFLECT, options.border);
     }
