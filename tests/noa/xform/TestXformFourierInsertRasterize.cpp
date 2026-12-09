@@ -28,9 +28,9 @@ TEST_CASE("xform::rasterize_central_slices_3d", "[asset]") {
         INFO("test number = " << nb);
 
         const YAML::Node& parameters = tests["tests"][nb];
-        const auto slice_shape = parameters["slice_shape"].as<Shape3>();
-        const auto volume_shape = parameters["volume_shape"].as<Shape3>();
-        const auto target_shape = parameters["target_shape"].as<Shape3>();
+        const auto slice_shape = test::shape3_from_yaml(parameters["slice_shape"], true);
+        const auto volume_shape = test::shape3_from_yaml(parameters["volume_shape"], false);
+        const auto target_shape = test::shape3_from_yaml(parameters["target_shape"], false);
         const auto scale = Vec<f32, 2>::from_value(parameters["scale"].as<f32>());
         const auto rotate = parameters["rotate"].as<std::vector<f32>>();
         const auto fftfreq_cutoff = parameters["fftfreq_cutoff"].as<f64>();

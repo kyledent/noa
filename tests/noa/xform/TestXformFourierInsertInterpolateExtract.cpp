@@ -30,8 +30,8 @@ TEST_CASE("xform::insert_and_extract_central_slices_3d", "[asset]") {
 
         const YAML::Node& parameters = tests["tests"][nb];
 
-        const auto input_slice_shape = parameters["input_slice_shape"].as<Shape3>();
-        const auto output_slice_shape = parameters["output_slice_shape"].as<Shape3>();
+        const auto input_slice_shape = test::shape3_from_yaml(parameters["input_slice_shape"], true);
+        const auto output_slice_shape = test::shape3_from_yaml(parameters["output_slice_shape"], true);
         const auto input_rotate = parameters["input_rotate"].as<std::vector<f32>>();
         const auto output_rotate = parameters["output_rotate"].as<std::vector<f32>>();
 

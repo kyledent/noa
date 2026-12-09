@@ -232,3 +232,22 @@ namespace YAML {
         }
     };
 }
+
+namespace test {
+    /// The Fourier insert/extract tests read 3-D shapes, but noa-data's tests.yaml (43072f0, 2026-08) still spells
+    /// them the older 4-D way: slice stacks as (n,1,h,w), volumes and target shapes as (1 or 0,d,h,w). Accept both:
+    /// a 3-D shape passes through; a 4-D one drops its singleton axis. Anything else is an error.
+    inline auto shape3_from_yaml(const YAML::Node& node, bool is_slice_stack) -> noa::Shape<noa::isize, 3> {
+        if (node.IsSequence() and node.size() == 3)
+            return node.as<noa::Shape<noa::isize, 3>>();
+        const auto s = node.as<noa::Shape<noa::isize, 4>>();
+        if (is_slice_stack) {
+            if (s[1] != 1)
+                throw std::runtime_error("expected a (n,1,h,w) slice shape in tests.yaml");
+            return {s[0], s[2], s[3]};
+        }
+        if (s[0] > 1)
+            throw std::runtime_error("expected a (1,d,h,w) volume shape in tests.yaml");
+        return {s[1], s[2], s[3]};
+    }
+}

@@ -23,7 +23,7 @@ TEST_CASE("xform::extract_central_slices_3d", "[asset]") {
     if constexpr (COMPUTE_ASSETS) {
         const auto asset = tests["volumes"][0];
         const auto volume_filename = path / asset["filename"].as<Path>();
-        const auto volume_shape = asset["shape"].as<Shape3>();
+        const auto volume_shape = test::shape3_from_yaml(asset["shape"], false);
 
         const auto insert_inv_rotation_matrices = noa::empty<Mat33<f32>>(36);
         for (i64 i{}; auto& matrix: insert_inv_rotation_matrices.span()) {
@@ -45,7 +45,7 @@ TEST_CASE("xform::extract_central_slices_3d", "[asset]") {
     if constexpr (COMPUTE_ASSETS) {
         const auto asset_0 = tests["volumes"][1];
         const auto volume_filename = path / asset_0["filename"].as<Path>();
-        const auto volume_shape = asset_0["shape"].as<Shape3>();
+        const auto volume_shape = test::shape3_from_yaml(asset_0["shape"], false);
         const auto volume_fft = noa::empty<f32>(volume_shape.rfft());
 
         const auto slice_shape = Shape3{1, volume_shape[1], volume_shape[2]};
@@ -65,10 +65,10 @@ TEST_CASE("xform::extract_central_slices_3d", "[asset]") {
         const YAML::Node& parameters = tests["tests"][nb];
 
         const auto volume_filename = path / parameters["volume_filename"].as<Path>();
-        const auto volume_shape = parameters["volume_shape"].as<Shape3>();
+        const auto volume_shape = test::shape3_from_yaml(parameters["volume_shape"], false);
 
         const auto slice_filename = path / parameters["slice_filename"].as<Path>();
-        const auto slice_shape = parameters["slice_shape"].as<Shape3>();
+        const auto slice_shape = test::shape3_from_yaml(parameters["slice_shape"], true);
         const auto slice_scale = Vec<f32, 2>::from_value(parameters["slice_scale"].as<f32>());
         const auto slice_rotate = parameters["slice_rotate"].as<std::vector<f32>>();
 
