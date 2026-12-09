@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# noa-python: lint and CPU tests. The C++ library has its own workflow (ci.yml).
+name: Python
+
+on:
+  push:
+    paths: ["python/**", ".github/workflows/python.yml"]
+  pull_request:
+    paths: ["python/**", ".github/workflows/python.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "ruff==0.8.4"
+      - run: ruff check python
+
+  test:
+    name: pytest / py${{ matrix.python }} / ${{ matrix.numpy }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # NumPy 1.x and 2.x promote scalars differently; the port must hold under both.
+          - { python: "3.10", numpy: "numpy==1.26.4", scipy: "scipy==1.11.4" }
+          - { python: "3.11", numpy: "numpy==1.26.4", scipy: "scipy" }
+          - { python: "3.12", numpy: "numpy>=2", scipy: "scipy" }
+          - { python: "3.13", numpy: "numpy>=2", scipy: "scipy" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          pip install "${{ matrix.numpy }}" "${{ matrix.scipy }}" pytest
+          pip install --no-deps ./python
+      - name: Test
+        working-directory: python
+        # No GPU on hosted runners: the CuPy variants of each test are skipped.
+        run: python -m pytest -ra --junitxml=pytest-${{ matrix.python }}.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pytest-${{ matrix.python }}
+          path: python/pytest-${{ matrix.python }}.xml
+          if-no-files-found: ignore
