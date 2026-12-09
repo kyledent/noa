@@ -826,13 +826,13 @@ namespace noa::io {
                 auto decode_options = DecodeOptions{.clamp = clamp, .endian_swap = false, .n_threads = 1};
                 if constexpr (std::same_as<T, std::byte> and N == 3) {
                     io::decode(
-                        SpanContiguous(buffer.get(), n_bytes), m_dtype,
+                        Span(buffer.get(), n_bytes), m_dtype,
                         output.subregion(slice, Slice{row_offset, row_offset + n_rows}).as_1d(), output_dtype,
                         decode_options
                     );
                 } else {
                     io::decode(
-                        SpanContiguous(buffer.get(), n_bytes), m_dtype,
+                        Span(buffer.get(), n_bytes), m_dtype,
                         output.subregion(slice, 0, Slice{row_offset, row_offset + n_rows}),
                         decode_options
                     );
@@ -1013,13 +1013,13 @@ namespace noa::io {
                 if constexpr (std::same_as<T, std::byte> and N == 3) {
                     io::encode(
                         input.subregion(slice, Slice{irow, irow + n_rows_per_strip}).as_1d(), input_dtype,
-                        SpanContiguous(buffer.get(), bytes_per_strip), m_dtype,
+                        Span(buffer.get(), bytes_per_strip), m_dtype,
                         EncodeOptions{.clamp = clamp, .endian_swap = false, .n_threads = 1}
                     );
                 } else {
                     io::encode(
                         input.subregion(slice, 0, Slice{irow, irow + n_rows_per_strip}),
-                        SpanContiguous(buffer.get(), bytes_per_strip), m_dtype,
+                        Span(buffer.get(), bytes_per_strip), m_dtype,
                         EncodeOptions{.clamp = clamp, .endian_swap = false, .n_threads = 1}
                     );
                 }
