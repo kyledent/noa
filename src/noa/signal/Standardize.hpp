@@ -57,7 +57,9 @@ namespace noa::signal::details {
         R scale;
 
         constexpr void operator()(C dc, R energy_1, R energy_2, R& energy_0) const {
-            energy_0 = scale / sqrt(2 * energy_0 + energy_1 - abs_squared(dc) + energy_2);
+            // Same zero-energy guard as the full-spectrum path: a constant input has no energy outside DC.
+            const R spectrum_energy = 2 * energy_0 + energy_1 - abs_squared(dc) + energy_2;
+            energy_0 = spectrum_energy > 0 ? scale / sqrt(spectrum_energy) : R{};
         }
     };
 

@@ -19,6 +19,9 @@ else ()
     # we require fmt's exported targets and package config.
     # This is fixed in https://github.com/fmtlib/fmt/pull/4850
     set(FMT_INSTALL ON)
+    # noa does not use C++20 modules. fmt 12 otherwise builds a module library wherever CMake and the compiler
+    # allow it, which needs clang-scan-deps with clang (see CMAKE_CXX_SCAN_FOR_MODULES in the top-level CMakeLists).
+    set(FMT_MODULE OFF)
     FetchContent_MakeAvailable(fmt)
 
     message(STATUS "New imported target available: fmt::fmt")

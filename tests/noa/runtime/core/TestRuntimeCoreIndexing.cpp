@@ -582,3 +582,9 @@ TEST_CASE("runtime::core::collapse") {
         }
     }
 }
+
+TEST_CASE("runtime::core::index_at, REFLECT on a size-1 axis") {
+    // The reflection period 2*size-2 is 0 for size 1 (remainder by zero). Every index maps to 0.
+    for (int idx: {-3, -1, 0, 1, 5})
+        REQUIRE(noa::index_at<Border::REFLECT>(1, idx) == 0);
+}

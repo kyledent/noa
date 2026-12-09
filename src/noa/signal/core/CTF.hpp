@@ -152,7 +152,8 @@ namespace noa::signal {
             return *this;
         }
         constexpr auto& set_cs(value_type cs) {
-            m_cs_angstroms = cs * *static_cast<value_type>(1e7);
+            m_cs_angstroms = cs * static_cast<value_type>(1e7);
+            set_lambda_and_cs_(); // the Cs term is cached in m_k2
             return *this;
         }
         constexpr auto& set_voltage(value_type voltage) {
@@ -427,7 +428,8 @@ namespace noa::signal {
             return *this;
         }
         constexpr auto& set_cs(value_type cs) {
-            m_cs_angstroms = cs * *static_cast<value_type>(1e7);
+            m_cs_angstroms = cs * static_cast<value_type>(1e7);
+            set_lambda_and_cs_(); // the Cs term is cached in m_k2
             return *this;
         }
         constexpr auto& set_voltage(value_type voltage) {

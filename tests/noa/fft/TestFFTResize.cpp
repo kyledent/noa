@@ -183,3 +183,33 @@ TEST_CASE("fft::resize and remap, compile-time rank") {
         }
     });
 }
+
+TEST_CASE("fft::resize, correct_nyquist does not depend on the layout") {
+    // Cropping a full spectrum to an even size with correct_nyquist must give the same spectrum through the f and
+    // fc layouts. The fc path used to "correct" the column at index W/2, which in fc is the zero frequency, and to
+    // leave the width-Nyquist column (index 0 in fc) uncorrected.
+    std::vector<Device> devices{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    const auto input_shape = Shape<isize, 3>{2, 64, 62};
+    const auto output_shape = Shape<isize, 3>{2, 40, 36};
+    for (auto& device: devices) {
+        const auto stream = StreamGuard(device);
+        const auto options = ArrayOption(device, Allocator::MANAGED);
+        INFO(device);
+
+        const Array real = noa::random(noa::Uniform<f32>{-50, 50}, input_shape, options);
+        const Array rfft = nf::r2c(real, {.rank = 2});
+        const Array full = nf::remap(nf::Layout::H2F, rfft, input_shape, {.rank = 2});
+        const Array via_f = nf::resize<"f2f">(
+            full, input_shape, output_shape, {.rank = 2, .correct_nyquist = true});
+
+        const Array full_centered = nf::remap(nf::Layout::F2FC, full, input_shape, {.rank = 2});
+        const Array via_fc = nf::resize<"fc2fc">(
+            full_centered, input_shape, output_shape, {.rank = 2, .correct_nyquist = true});
+        const Array via_fc_as_f = nf::remap(nf::Layout::FC2F, via_fc, output_shape, {.rank = 2});
+
+        REQUIRE(test::allclose_abs_safe(via_f, via_fc_as_f, 1e-3));
+    }
+}

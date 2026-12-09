@@ -30,7 +30,7 @@ namespace noa::xform {
         }
     }
 
-    /// Returns the DHW 3x3 affine translation matrix encoding the
+    /// Returns the HW 3x3 affine translation matrix encoding the
     /// HW translation \p shift, in elements.
     template<nt::real T, usize A = 0>
     constexpr auto translate(const Vec<T, 2, A>& shift) -> Mat33<T> {
