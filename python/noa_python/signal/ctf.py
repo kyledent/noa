@@ -252,15 +252,9 @@ class _CTFBase:
         return self
 
     def set_cs(self, cs):
-        """Not available: noa's ``set_cs`` does not compile, and would leave the CTF unchanged.
-
-        ``cs * *static_cast<value_type>(1e7)`` dereferences a number, and the function does not
-        recompute the Cs term of the phase (``k2``). Build a new CTF instead.
-        """
-        raise NotImplementedError(
-            "noa's set_cs() is defective (it does not compile and does not update the Cs term); "
-            "construct a new CTF with the new cs"
-        )
+        self._cs_angstroms = self._T(cs) * self._T(1e7)
+        self._set_lambda_and_cs()  # the Cs term is cached in k2
+        return self
 
     def set_voltage(self, voltage):
         self._voltage_volts = self._T(voltage) * self._T(1e3)

@@ -76,10 +76,7 @@ def test_resize_matches_noa(xp, tmp_path, rng, big, small, rank, layout, correct
     for src_shape, dst_shape in ((big, small), (small, big)):
         spectrum = np.fft.fftn(rng.normal(size=src_shape), axes=axes, norm="forward").astype(np.complex64)
         x = to_np(nf.remap(f"f2{layout}", spectrum, src_shape, rank=rank))
-        try:
-            got = nf.resize(layout, xp.asarray(x), src_shape, dst_shape, rank=rank, correct_nyquist=correct_nyquist)
-        except NotImplementedError:
-            continue  # the fc + correct_nyquist case the port refuses (README, D3)
+        got = nf.resize(layout, xp.asarray(x), src_shape, dst_shape, rank=rank, correct_nyquist=correct_nyquist)
         (expected,), _ = run_oracle(
             tmp_path, "fft.resize", [x], [physical(dst_shape, layout)],
             layout=layout, input_shape=as_bdhw(src_shape), output_shape=as_bdhw(dst_shape),

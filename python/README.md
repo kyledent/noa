@@ -36,15 +36,15 @@ These follow noa. Where NumPy's habits differ, noa's win.
 
 ## Differences from the C++ library
 
+The port follows the C++ in this repository: upstream noa at the commit named in `NOTICE`, plus
+the fixes carried on this fork. Rows that were dropped keep their number retired.
+
 | # | Where | Difference | Why |
 |---|---|---|---|
-| D1 | `fft.next_fast_size` | Beyond the end of the size table (16,800), an odd size is rounded up to the next even one, for both tables. | noa's CUDA build does this; its CPU build returns an odd size there, against its own comment. |
 | D2 | `fft.next_fast_size` | The table is chosen with `library=` (default `"cufft"`). | noa chooses at build time: the cuFFT table if built with CUDA, the FFTW table otherwise. |
-| D3 | `fft.resize(..., correct_nyquist=True)` with the `fc` layout and a width cropped to an even size | Raises `NotImplementedError`. | noa corrects the column at index `W // 2`, which in this layout is the zero frequency, not Nyquist. |
 | D4 | Every function that writes a spectrum (`fft.remap`, `fft.resize`, `signal.*`) | No output argument: the result is a new array with the dtype of the input, and there is no "complex in, real out writes the power spectrum" form. Functions that can generate (a CTF, a filter, phase factors) take `None` as the input, with `dtype=` and `xp=` choosing the precision and backend. | Take `abs(x) ** 2` yourself. |
 | D5 | In-place operation, FFT plan caching, streams, devices | Not ported. | NumPy and CuPy own these. |
 | D6 | `signal.CTFIsotropic`, `CTFAnisotropic` | The precision is a `dtype=` argument (default float64) and `as<U>()` is `astype()`. Getters are properties; setters exist as property assignment and as noa's chainable `set_*()`. The converting constructors are the classmethods `from_anisotropic_ctf` and `from_isotropic_ctf`. One CTF per batch is a (nested) sequence of CTF objects. | Python has no templates or overloads; CuPy has no object arrays. |
-| D7 | `signal.CTF*.set_cs` | Raises `NotImplementedError`. | noa's does not compile, and would leave the cached Cs term stale. |
 | D8 | `signal.ctf_*`, `signal.filter_spectrum`, bandpass | The frequency range is a `(start, stop, endpoint)` tuple or `signal.Linspace`. | noa's `Linspace` type is not ported. |
 | D9 | `signal.filter_spectrum` | The filter is called once, with one broadcastable frequency array per axis in `(z, y, x)` order, and optionally the batch indices; not once per element. | Array expressions. |
 | D10 | `signal.phase_shift` | The frequency arithmetic is done in the dtype of `shifts`; Python numbers count as double. | noa takes it from the value type of the shift vector. |
@@ -53,7 +53,7 @@ These follow noa. Where NumPy's habits differ, noa's win.
 | D13 | `xform.transform_2d/3d`, `xform.cubic_bspline_prefilter` | No output argument; `output_shape=` gives the output window (default: the input's). Batch axes of the input and of the matrices broadcast. A single matrix may be a NumPy array with a CuPy input: it is a parameter, like noa's `Mat` passed by value. | Functions return new arrays. |
 | D14 | `xform.interpolate` | One function over arrays of coordinates `(.., N)` in `(z, y, x)` order, in place of noa's per-element `Interpolator`. | Array expressions. |
 | D15 | `xform.Interp.*_FAST` | Same as the plain methods. GPU texture hardware (8-bit weights) is not used or emulated. | It is what noa does for arrays; noa uses textures only for `Texture` inputs. Against noa-CUDA with textures expect differences of 0.01 to 0.03 on data of order 1. |
-| D16 | `xform.interpolation_weights(NEAREST)`; `Border.REFLECT` on an axis of size 1 | Raise `NotImplementedError`. | In noa the first writes out of bounds and the second divides by zero. |
+| D16 | `xform.interpolation_weights(NEAREST)` | Raises `NotImplementedError`. | noa's writes out of bounds; it is unused by the interpolators. |
 | D17 | `xform.rotate` | One function for noa's two overloads: `rotate(angle)` in 2-D and `rotate(axis, angle)` in 3-D. | No overloads. |
 
 `fft.resize(..., correct_nyquist=True)` reproduces one noa behaviour that looks unintended: in

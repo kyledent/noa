@@ -160,7 +160,7 @@ def test_batches_are_standardised_independently(xp, rng):
 
 
 def test_constant_input_as_in_noa(xp):
-    """No energy outside the zero frequency: zeros in the full layouts, 0 / 0 in the half layouts."""
+    """No energy outside the zero frequency: zeros, in every layout."""
     shape, rank = (6, 8), 2
     for name in NAMES:
         physical = shape if name[0] == "f" else (6, 5)
@@ -169,12 +169,7 @@ def test_constant_input_as_in_noa(xp):
         x[dc] = 3.0
         got = to_np(st.standardize_ifft(name, xp.asarray(x), shape, rank=rank))
         assert got[dc] == 0
-        if name[0] == "f":
-            np.testing.assert_array_equal(got, np.zeros(physical, np.complex64))
-        else:
-            others = np.ones(physical, bool)
-            others[dc] = False
-            assert np.isnan(got[others]).all()
+        np.testing.assert_array_equal(got, np.zeros(physical, np.complex64))
 
 
 def test_result_is_new_and_norm_accepts_the_enum(xp, rng):

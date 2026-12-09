@@ -149,12 +149,24 @@ def test_correct_nyquist_full_layout_gives_a_real_image(xp, rng, big, small, ran
     assert abs(image.imag).max() < 1e-13
 
 
-def test_correct_nyquist_fc_is_refused(xp):
-    x = xp.zeros((10, 12), dtype=np.complex64)
-    with pytest.raises(NotImplementedError, match="fc layout"):
-        nf.resize("fc", x, (10, 12), (6, 8), rank=2, correct_nyquist=True)
-    # No even crop along the width: nothing to refuse.
-    nf.resize("fc", x, (10, 12), (6, 12), rank=2, correct_nyquist=True)
+@pytest.mark.parametrize("big,small,rank", [p for p in PAIRS if p[2] >= 2])
+def test_correct_nyquist_agrees_between_f_and_fc(xp, rng, big, small, rank):
+    """The centred full layout is corrected at its own Nyquist planes (index 0), so cropping in
+    fc is cropping in f, remapped. Before the width column was made layout-aware it was not."""
+    axes = tuple(range(len(big) - rank, len(big)))
+    f = xp.asarray(np.fft.fftn(rng.normal(size=big), axes=axes, norm="forward"))
+    in_f = nf.resize("f", f, big, small, rank=rank, correct_nyquist=True)
+    fc = nf.remap("f2fc", f, big, rank=rank)
+    in_fc = nf.resize("fc", fc, big, small, rank=rank, correct_nyquist=True)
+    np.testing.assert_array_equal(to_np(nf.remap("fc2f", in_fc, small, rank=rank)), to_np(in_f))
+    image = to_np(nf.c2c(nf.remap("fc2f", in_fc, small, rank=rank), nf.Sign.BACKWARD, rank=rank))
+    assert abs(image.imag).max() < 1e-13
+    # Control: correcting the column at width // 2 of the fc spectrum (the zero frequency) instead
+    # leaves the image complex whenever the width is cropped to an even size.
+    if small[-1] % 2 == 0 and small[-1] < big[-1]:
+        raw = nf.resize("fc", fc, big, small, rank=rank)
+        image = to_np(nf.c2c(nf.remap("fc2f", raw, small, rank=rank), nf.Sign.BACKWARD, rank=rank))
+        assert abs(image.imag).max() > 1e-4
 
 
 def test_errors(xp):

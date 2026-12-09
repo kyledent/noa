@@ -32,6 +32,8 @@ def _filter_axis(xp, data, axis: int, real) -> None:
     """Filter ``data`` along ``axis``, in place (noa ``BSplinePrefilter1d::filter_inplace``)."""
     c = xp.moveaxis(data, axis, 0)  # a view: writing to it writes to data
     size = c.shape[0]
+    if size == 1:
+        return  # the prefilter of a single sample is the identity (mirrored boundaries)
     t = real.type
     # The constants are computed in the precision of the data, as noa's constexprs are.
     pole = t(_POLE)
@@ -82,8 +84,7 @@ def cubic_bspline_prefilter(input, *, rank: int | None = None):
     rounding), whatever the edges do. At the two edges it holds with ``c[-1] = c[0]`` and
     ``c[n] = c[n - 1]``, i.e. under ``Border.MIRROR``, up to the truncation of the initial sum
     after ``min(12, n)`` terms: a relative error of the order of ``0.268 ** 13`` for ``n >= 12``
-    and of ``0.268 ** (n + 1)`` for shorter axes. In particular **an axis of size 1 is scaled
-    by** ``4 sqrt(3) - 6 = 0.9282``, as in noa: do not include a size-1 axis in ``rank``.
+    and of ``0.268 ** (n + 1)`` for axes of 2 to 11 samples. An axis of size 1 is left as it is.
     """
     xp = array_namespace(input)
     real = real_dtype(input.dtype)

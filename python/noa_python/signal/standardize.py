@@ -53,8 +53,7 @@ def standardize_ifft(
 
     Notes
     -----
-    As in noa, a spectrum with no energy outside the zero frequency (a constant array) gives
-    zeros in the full layouts, but is divided by zero in the half layouts, which leaves NaN.
+    A spectrum with no energy outside the zero frequency (a constant array) gives zeros.
     """
     layout = Layout.parse(layout)
     if layout.has_layout_change:
@@ -110,7 +109,11 @@ def standardize_ifft(
             energy_0 = energy(x[..., 1 : half - int(is_even)])
             energy_1 = energy(x[..., 0:1])
             energy_2 = energy(x[..., half - 1 :]) if is_even else xp.zeros_like(energy_1)
-            factor = scale / xp.sqrt(energy_0 * rt(2) + energy_1 - dc_energy + energy_2)
+            # The same zero-energy guard as the full layouts: a constant array has no energy
+            # outside the zero frequency.
+            spectrum_energy = energy_0 * rt(2) + energy_1 - dc_energy + energy_2
+            factor = scale / xp.sqrt(spectrum_energy)
+            factor[~(spectrum_energy > 0)] = 0
         out = x * factor
     out[dc] = 0
     return out

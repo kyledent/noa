@@ -66,10 +66,11 @@ def _gaussian(xp, i, n_elements, stddev):
 
 def _blackman(xp, i, n_elements):
     norm = np.float64(n_elements - 1)
-    with np.errstate(divide="ignore", invalid="ignore"):  # one element: 0 / 0, as in C++
-        return (0.42
-                - 0.5 * xp.cos(2 * math.pi * i / norm)
-                + 0.08 * xp.cos(4 * math.pi * i / norm))
+    if norm == 0:
+        return i * 0.0 + 1.0  # a single-element window, as in NumPy and SciPy
+    return (0.42
+            - 0.5 * xp.cos(2 * math.pi * i / norm)
+            + 0.08 * xp.cos(4 * math.pi * i / norm))
 
 
 def _sinc(xp, i, n_elements, constant):

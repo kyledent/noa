@@ -85,8 +85,8 @@ def reference_index(border, n, i):
         return i % n
     if border == "MIRROR":  # one period: a b c d d c b a
         return (list(range(n)) + list(range(n - 1, -1, -1)))[i % (2 * n)]
-    if border == "REFLECT":  # one period: a b c d c b
-        return (list(range(n)) + list(range(n - 2, 0, -1)))[i % (2 * n - 2)]
+    if border == "REFLECT":  # one period: a b c d c b; a single sample is its own reflection
+        return 0 if n == 1 else (list(range(n)) + list(range(n - 2, 0, -1)))[i % (2 * n - 2)]
     raise AssertionError(border)
 
 
@@ -157,10 +157,6 @@ def test_enum_values_and_helpers_are_noas():
     [("CLAMP", "edge"), ("PERIODIC", "wrap"), ("MIRROR", "symmetric"), ("REFLECT", "reflect")],
 )
 def test_index_at_is_numpy_pad(xp, border, pad_mode, size):
-    if border == "REFLECT" and size == 1:
-        with pytest.raises(NotImplementedError):
-            ni.index_at(border, size, xp.arange(-2, 3))
-        return
     pad = 3 * size + 1  # more than one period on each side
     expected = np.pad(np.arange(size), pad, mode=pad_mode)
     got = ni.index_at(border, size, xp.arange(-pad, size + pad))
@@ -304,12 +300,15 @@ def test_interpolate_with_axes_of_size_one_and_two(xp, rng, interp, border):
         np.testing.assert_allclose(to_np(got), expected, rtol=0, atol=1e-11)
 
 
-def test_reflect_on_an_axis_of_size_one_is_refused(xp):
-    # noa takes a remainder by 2 * size - 2 = 0 there.
-    data = xp.zeros((1, 5), dtype=np.float32)
-    for interp in ("NEAREST", "LINEAR"):
-        with pytest.raises(NotImplementedError):
-            ni.interpolate(data, xp.zeros((3, 2), dtype=np.float32), interp, "REFLECT")
+def test_reflect_on_an_axis_of_size_one_reads_its_only_sample(xp, rng):
+    # The period of REFLECT, 2 * size - 2, is 0 there: every index maps to the one sample, as CLAMP does.
+    data = xp.asarray(rng.normal(size=(1, 5)).astype(np.float32))
+    coordinates = xp.asarray(rng.uniform(-3, 7, size=(40, 2)).astype(np.float32))
+    for interp in ("NEAREST", "LINEAR", "CUBIC"):
+        reflect = to_np(ni.interpolate(data, coordinates * xp.asarray([1, 0], dtype=np.float32), interp, "REFLECT"))
+        clamp = to_np(ni.interpolate(data, coordinates * xp.asarray([1, 0], dtype=np.float32), interp, "CLAMP"))
+        np.testing.assert_allclose(reflect, clamp, rtol=0, atol=1e-6)
+    np.testing.assert_array_equal(to_np(ni.index_at("REFLECT", 1, xp.arange(-3, 4))), np.zeros(7, dtype=int))
 
 
 def test_nearest_rounds_halves_away_from_zero(xp):
@@ -539,6 +538,8 @@ def reference_prefilter_1d(samples):
     """The recursion of D. Ruijters' prefilter, sample by sample."""
     gain = (1 - POLE) * (1 - 1 / POLE)
     n = len(samples)
+    if n == 1:
+        return np.array(samples)  # a single sample is left as it is
     total = samples[0]
     zn = POLE
     for k in range(min(12, n)):
@@ -668,16 +669,16 @@ def test_prefilter_known_answers(xp):
     # A constant stays the constant (the weights of a B-spline add up to one), to the truncation.
     flat = to_np(npf.cubic_bspline_prefilter(xp.full((20, 30), 2.5), rank=2))
     np.testing.assert_allclose(flat, 2.5, rtol=0, atol=2.5 * 2 * 3e-7)
-    # An axis of size 1 is scaled by 4 sqrt(3) - 6 = 0.9282: the initial sum has a single term.
-    factor = 4 * math.sqrt(3.0) - 6
-    assert abs(factor - 0.9282) < 1e-4
+    # The prefilter of a single sample is the identity, so a (1, n) image filtered with rank=2
+    # is its rank-1 result. (The recursion alone would scale it by 4 sqrt(3) - 6 = 0.9282.)
     one = to_np(npf.cubic_bspline_prefilter(xp.asarray(np.array([3.0])), rank=1))
-    np.testing.assert_allclose(one, [3.0 * factor], rtol=0, atol=1e-14)
-    # So a (1, n) image filtered with rank=2 is the rank-1 result times that factor.
+    np.testing.assert_array_equal(one, [3.0])
     row = np.linspace(-1, 2, 17)
     as_2d = to_np(npf.cubic_bspline_prefilter(xp.asarray(row[None, :]), rank=2))[0]
     as_1d = to_np(npf.cubic_bspline_prefilter(xp.asarray(row), rank=1))
-    np.testing.assert_allclose(as_2d, as_1d * factor, rtol=0, atol=1e-13)
+    np.testing.assert_array_equal(as_2d, as_1d)
+    # Control: the old behaviour scaled it, which a 1e-13 comparison would not have let through.
+    assert abs(as_1d * (4 * math.sqrt(3.0) - 6) - as_1d).max() > 0.05
     # An impulse far from the edges: the inverse of (1, 4, 1) / 6 is sqrt(3) * pole^|k|.
     impulse = np.zeros(41)
     impulse[20] = 1.0

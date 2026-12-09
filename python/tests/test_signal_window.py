@@ -237,8 +237,8 @@ def test_one_element(xp):
     np.testing.assert_array_equal(to_np(nw.window_gaussian(1, 2.0, half_window=True, xp=xp)), [1.0])
     np.testing.assert_array_equal(to_np(nw.window_sinc(1, 0.25, dtype=np.float64, xp=xp)), [0.25])
     np.testing.assert_array_equal(to_np(nw.window_sinc(1, 0.25, normalize=True, xp=xp)), [1.0])
-    # noa's blackman divides by n - 1: one element is 0 / 0. SciPy returns 1 here.
-    assert np.isnan(to_np(nw.window_blackman(1, xp=xp))).all()
+    # A one-element blackman window is 1, as in NumPy and SciPy (the formula alone is 0 / 0).
+    np.testing.assert_array_equal(to_np(nw.window_blackman(1, xp=xp)), [1.0])
     assert sw.blackman(1)[0] == 1.0
 
 

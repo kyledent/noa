@@ -138,8 +138,7 @@ def index_at(border, size: int, idx):
     ``border`` is CLAMP, PERIODIC, MIRROR or REFLECT. In-bounds indices are returned unchanged.
     ``idx`` is an integer or an integer array; an array of the same kind is returned.
 
-    REFLECT on an axis of size 1 raises ``NotImplementedError``: there the C++ takes a remainder
-    by zero for every out-of-bounds index.
+    On an axis of size 1 every index maps to 0, for every border.
     """
     border = Border.parse(border)
     size = int(size)
@@ -158,8 +157,8 @@ def index_at(border, size: int, idx):
         return xp.where(idx >= size, period - idx - 1, idx)
     if border is Border.REFLECT:
         # 0 1 2 3 2 1 0 1 2 3 2 1 |  0 1 2 3  | 2 1 0 1 2 3 2 1 0
-        if size == 1:
-            raise NotImplementedError("Border.REFLECT is undefined on an axis of size 1 (its period is 0)")
+        if size == 1:  # the period below would be 0
+            return idx * 0
         period = 2 * size - 2
         idx = xp.where(idx < 0, -idx, idx) % period
         return xp.where(idx >= size, period - idx, idx)

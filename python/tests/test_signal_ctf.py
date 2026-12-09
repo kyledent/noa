@@ -375,11 +375,18 @@ def test_isotropic_setters_match_construction(dtype):
     assert ctf.set_sampling_rate(1.7) == iso(dict(P_UNDER, pixel_size=1.7), dtype)
 
 
-def test_set_cs_is_not_available():
-    with pytest.raises(NotImplementedError):
-        iso(P_UNDER).set_cs(2.0)
-    with pytest.raises(NotImplementedError):
-        aniso(P_ANISO).set_cs(2.0)
+def test_set_cs_refreshes_the_cached_term():
+    """set_cs must give the CTF that is built with that Cs: the Cs term of the phase is cached."""
+    f = np.linspace(0.02, 0.5, 25)
+    changed = iso(P_UNDER).set_cs(0.01)
+    built = iso({**P_UNDER, "cs": 0.01})
+    assert changed.cs == pytest.approx(0.01)
+    np.testing.assert_array_equal(changed.value_at(f), built.value_at(f))
+    assert abs(changed.value_at(f) - iso(P_UNDER).value_at(f)).max() > 1e-3  # control: Cs matters here
+    changed = aniso(P_ANISO).set_cs(0.01)
+    built = aniso({**P_ANISO, "cs": 0.01})
+    grid = (f[:, None], f[None, :])
+    np.testing.assert_array_equal(changed.value_at(grid), built.value_at(grid))
     with pytest.raises(AttributeError):
         iso(P_UNDER).cs = 2.0
 

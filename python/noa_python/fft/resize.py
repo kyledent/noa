@@ -147,15 +147,12 @@ def _correct_nyquist(xp, out, input_shape, output_shape, rank, *, is_full: bool,
 
     # Width: the plane at x = Nyquist, paired along every other transformed axis.
     if cropped_to_even(w):
-        # noa indexes this plane at width // 2 in every layout. That is the Nyquist column of the
-        # h, hc and f layouts; in the fc layout the Nyquist column is at index 0.
-        if centered and is_full:
-            raise NotImplementedError(
-                "correct_nyquist with the fc layout: noa corrects the column at index width // 2, "
-                "which is the zero frequency in this layout, not Nyquist. Not ported until that is "
-                "settled upstream; remap to another layout first."
-            )
-        nyquist_x = output_shape[w] // 2
+        # Half transforms are never centred along the width, so Nyquist is the last column. A full
+        # centred transform has its zero frequency at width // 2 and Nyquist at index 0.
+        if is_full:
+            nyquist_x = int(frequency2index(-(output_shape[w] // 2), output_shape[w], centered=centered))
+        else:
+            nyquist_x = output_shape[w] // 2
         axes = tuple(range(ndim - rank, w))
         sel = (Ellipsis, nyquist_x)
         out[sel] = _symmetrize(xp, out[sel], axes, [output_shape[a] for a in axes], centered=centered)
