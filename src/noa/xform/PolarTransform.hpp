@@ -376,13 +376,13 @@ namespace noa::xform {
                 } else {
                     if constexpr (OPTIONS.generate_gpu_isize) {
                         details::launch_cartesian_polar<OPTIONS, false, true, isize>(
-                            NOA_FWD(cartesian), NOA_FWD(polar), cartesian_center, options);
+                            NOA_FWD(polar), NOA_FWD(cartesian), cartesian_center, options);
                     } else {
                         check(nd::is_accessor_access_safe<i32>(cartesian, cartesian.shape()) and
                               nd::is_accessor_access_safe<i32>(polar, polar.shape()),
                               "isize indexing not instantiated for GPU devices, see generate_gpu_size option");
                         details::launch_cartesian_polar<OPTIONS, false, true, i32>(
-                            NOA_FWD(cartesian), NOA_FWD(polar), cartesian_center, options);
+                            NOA_FWD(polar), NOA_FWD(cartesian), cartesian_center, options);
                     }
                     return;
                 }
