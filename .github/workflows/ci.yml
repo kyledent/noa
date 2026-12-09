@@ -25,10 +25,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # gcc 13 and clang 16+ are the documented minima.
+          # gcc 13 and clang 16 are the documented minima. clang 18 is kept to track the
+          # alias-template deduction it lacks (C++20, clang >= 19).
           - { cc: gcc-13,   cxx: g++-13,     packages: "g++-13" }
           - { cc: gcc-14,   cxx: g++-14,     packages: "g++-14" }
           - { cc: clang-18, cxx: clang++-18, packages: "clang-18 libomp-18-dev" }
+          - { cc: clang-19, cxx: clang++-19, packages: "clang-19 libomp-19-dev" }
     steps:
       - uses: actions/checkout@v4
 
@@ -59,10 +61,12 @@ jobs:
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
             -DNOA_ENABLE_CUDA=OFF \
             -DNOA_BUILD_TESTS=ON \
-            -DNOA_BUILD_BENCHS=OFF
+            -DNOA_BUILD_BENCHS=OFF \
+            ${{ startsWith(matrix.cc, 'gcc') && '-DCMAKE_CXX_FLAGS=-fconcepts-diagnostics-depth=3' || '' }}
 
       - name: Build
-        run: cmake --build build --parallel 4
+        # Keep going past the first failure so one run reports every translation unit that fails.
+        run: cmake --build build --parallel 4 -- -k 0
 
       - name: Test
         run: |
@@ -112,4 +116,4 @@ jobs:
 
       - name: Build
         # nvcc is memory hungry; keep the parallelism low (see docs/002_running_tests.md).
-        run: cmake --build build --parallel 2
+        run: cmake --build build --parallel 2 -- -k 0
