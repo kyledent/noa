@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026, Diamond Light Source
+"""Array backends: NumPy on the CPU, CuPy on the GPU.
+
+Every public function takes NumPy or CuPy arrays and returns the same kind. Library code gets
+the module that owns its input with :func:`array_namespace` and never converts between the two,
+because a hidden ``asnumpy`` would silently move GPU work to the CPU.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+try:  # CuPy is optional.
+    import cupy as _cp
+except Exception:  # pragma: no cover - any import failure means "no GPU backend"
+    _cp = None
+
+
+def has_cupy() -> bool:
+    """Whether CuPy imported. It does not say whether a CUDA device is usable."""
+    return _cp is not None
+
+
+def is_cupy(x) -> bool:
+    return _cp is not None and isinstance(x, _cp.ndarray)
+
+
+def array_namespace(*arrays):
+    """Return ``numpy`` or ``cupy``, whichever owns the given arrays.
+
+    Mixing NumPy and CuPy arrays in one call is an error: the caller must decide where the
+    work runs.
+    """
+    on_gpu = [is_cupy(a) for a in arrays if hasattr(a, "dtype") and hasattr(a, "shape")]
+    if not on_gpu:
+        raise TypeError("expected at least one NumPy or CuPy array")
+    if any(on_gpu) and not all(on_gpu):
+        raise TypeError("NumPy and CuPy arrays cannot be mixed in one call")
+    return _cp if on_gpu[0] else np
+
+
+def fft_module(xp):
+    """The FFT module for a backend, chosen so that single precision stays single precision.
+
+    ``numpy.fft`` promotes float32 to complex128 in NumPy 1.x; ``scipy.fft`` does not, so it is
+    used on the CPU. ``cupy.fft`` keeps single precision.
+    """
+    if xp is np:
+        import scipy.fft
+
+        return scipy.fft
+    return xp.fft
+
+
+def real_dtype(dtype) -> np.dtype:
+    """float32 for float32/complex64, float64 for float64/complex128."""
+    dtype = np.dtype(dtype)
+    if dtype in (np.dtype(np.float32), np.dtype(np.complex64)):
+        return np.dtype(np.float32)
+    if dtype in (np.dtype(np.float64), np.dtype(np.complex128)):
+        return np.dtype(np.float64)
+    raise TypeError(f"unsupported dtype {dtype}; expected float32/64 or complex64/128")
+
+
+def complex_dtype(dtype) -> np.dtype:
+    """complex64 for float32/complex64, complex128 for float64/complex128."""
+    return np.dtype(np.complex64) if real_dtype(dtype) == np.dtype(np.float32) else np.dtype(np.complex128)
+
+
+def to_numpy(x) -> np.ndarray:
+    """Copy to host memory. For tests and I/O only; library code must not call it."""
+    return _cp.asnumpy(x) if is_cupy(x) else np.asarray(x)

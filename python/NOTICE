@@ -1,0 +1,32 @@
+noa-python
+==========
+
+A Python (NumPy/CuPy) port of noa.
+
+noa is written by Thomas Frosio and is distributed under the GNU General
+Public License, version 3 (see ../LICENSE). noa-python is a derivative work
+of noa and is distributed under the same licence, GPL-3.0-only.
+
+  Upstream:      https://github.com/thomasfrosio/noa
+  Ported from:   commit 8128a373275d1945f0fc70a94393afea9234d968 (upstream main)
+
+New code: Copyright (c) 2026, Diamond Light Source.
+
+Third-party code carried over from noa
+--------------------------------------
+
+noa's cubic B-spline prefilter (src/noa/xform/CubicBSplinePrefilter.hpp) is
+adapted from Danny Ruijters' CubicInterpolationCUDA:
+
+  Copyright (c) 2008-2013, Danny Ruijters. All rights reserved.
+  http://www.dannyruijters.nl/cubicinterpolation/
+  Distributed under a BSD-3-Clause style licence.
+
+The port of that file keeps this notice in its header.
+
+Test data
+---------
+
+The noa-data repository (https://github.com/thomasfrosio/noa-data) carries no
+licence. None of it is included here. Tests may read its generated outputs at
+run time, from a path given in NOA_DATA_PATH, and are skipped without it.
