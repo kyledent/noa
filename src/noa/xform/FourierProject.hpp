@@ -1230,7 +1230,9 @@ namespace noa::xform::details {
         const auto s_input_slice_shape = slice_shape.filter(N - 2, N - 1).template as<Index>();
         const auto s_volume_shape = volume_shape.filter(N - 3, N - 2, N - 1).template as<Index>();
         const auto s_target_shape = options.target_shape.template as<Index>();
-        auto rotation_accessor = xform_into_accessor(rotation);
+        // Not `auto`: gcc 13/14 substitute the type of an enclosing-scope `auto` local, named inside a
+        // generic lambda below, with the lambda's own `auto` parameter type (a compiler bug).
+        decltype(xform_into_accessor(rotation)) rotation_accessor = xform_into_accessor(rotation);
         using coord_t = nt::value_type_twice_t<Rotate>;
 
         auto launch = [&](auto no_ews_and_scale) {
@@ -1283,7 +1285,7 @@ namespace noa::xform::details {
         const auto s_slice_shape = slice_shape.filter(N - 2, N - 1).template as<Index>();
         const auto s_volume_shape = volume_shape.filter(N - 3, N - 2, N - 1).template as<Index>();
         const auto s_target_shape = options.target_shape.template as<Index>();
-        auto rotation_accessor = xform_into_accessor<false>(rotation);
+        decltype(xform_into_accessor<false>(rotation)) rotation_accessor = xform_into_accessor<false>(rotation);
         using coord_t = nt::value_type_twice_t<Rotate>;
 
         auto launch = [&](auto no_ews_and_scale, auto interp) {
@@ -1360,7 +1362,7 @@ namespace noa::xform::details {
         };
         auto slice_accessor = nd::to_accessor<CONFIG, Index>(slice);
         auto slice_weight_accessor = nd::to_accessor<CONFIG, Index>(slice_weight);
-        auto rotation_accessor = xform_into_accessor(rotation);
+        decltype(xform_into_accessor(rotation)) rotation_accessor = xform_into_accessor(rotation);
 
         constexpr usize B = N - 3; // b..dhw
         const auto s_slice_shape = slice_shape.filter(N - 2, N - 1).template as<Index>();
@@ -1459,8 +1461,8 @@ namespace noa::xform::details {
         };
         auto output_slice_accessor = nd::to_accessor<CONFIG, Index>(output_slice);
         auto output_weight_accessor = nd::to_accessor<CONFIG, Index>(output_weight);
-        auto input_rotation_accessor = xform_into_accessor(input_rotation);
-        auto output_rotation_accessor = xform_into_accessor(output_rotation);
+        decltype(xform_into_accessor(input_rotation)) input_rotation_accessor = xform_into_accessor(input_rotation);
+        decltype(xform_into_accessor(output_rotation)) output_rotation_accessor = xform_into_accessor(output_rotation);
 
         const auto s_input_shape = input_shape.template as<Index>();
         const auto s_output_shape = output_shape.template as<Index>();

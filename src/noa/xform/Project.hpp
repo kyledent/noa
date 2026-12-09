@@ -344,7 +344,9 @@ namespace noa::xform::details {
         using output_accessor_t = AccessorRestrict<nt::value_type_t<Output>, N, Index>;
         auto output_span = output.span().template as_index<Index>();
         auto output_accessor = output_accessor_t(output_span.get(), output_span.strides());
-        auto xform_accessor = xform_into_accessor(xform);
+        // Not `auto`: gcc 13/14 substitute the type of an enclosing-scope `auto` local, named inside a
+        // generic lambda below, with the lambda's own `auto` parameter type (a compiler bug).
+        decltype(xform_into_accessor(xform)) xform_accessor = xform_into_accessor(xform);
         using xform_accessor_t = decltype(xform_accessor);
 
         auto n_images = static_cast<Index>(input.shape()[N - 3]); // (b..,n,h,w)
@@ -397,7 +399,7 @@ namespace noa::xform::details {
         using output_accessor_t = AccessorRestrict<nt::value_type_t<Output>, N, Index>;
         auto output_span = output.span().template as_index<Index>();
         auto output_accessor = output_accessor_t(output_span.get(), output_span.strides());
-        auto xform_accessor = xform_into_accessor(xform);
+        decltype(xform_into_accessor(xform)) xform_accessor = xform_into_accessor(xform);
         using xform_accessor_t = decltype(xform_accessor);
         auto volume_shape = input.shape().filter(N - 3, N - 2, N - 1).template as<Index>();
         auto output_z = static_cast<Index>(projection_window_size);
@@ -456,8 +458,8 @@ namespace noa::xform::details {
         using output_accessor_t = AccessorRestrict<nt::value_type_t<Output>, N, Index>;
         auto output_span = output.span().template as_index<Index>();
         auto output_accessor = output_accessor_t(output_span.get(), output_span.strides());
-        auto bwd_xform_accessor = xform_into_accessor(backward_xform);
-        auto fwd_xform_accessor = xform_into_accessor(forward_xform);
+        decltype(xform_into_accessor(backward_xform)) bwd_xform_accessor = xform_into_accessor(backward_xform);
+        decltype(xform_into_accessor(forward_xform)) fwd_xform_accessor = xform_into_accessor(forward_xform);
         using bwd_xform_accessor_t = decltype(bwd_xform_accessor);
         using fwd_xform_accessor_t = decltype(fwd_xform_accessor);
 

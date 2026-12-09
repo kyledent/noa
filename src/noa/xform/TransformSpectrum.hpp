@@ -113,7 +113,9 @@ namespace noa::xform::details {
         auto output_span = output.span().template as_index<Index>();
         auto output_accessor = output_accessor_t(output_span.get(), output_span.strides());
         auto logical_shape_r = shape.template pop_front<B>().template as<Index>();
-        auto xform_accessor = xform_into_accessor(xforms);
+        // Not `auto`: gcc 13/14 substitute the type of an enclosing-scope `auto` local, named inside a
+        // generic lambda below, with the lambda's own `auto` parameter type (a compiler bug).
+        decltype(xform_into_accessor(xforms)) xform_accessor = xform_into_accessor(xforms);
         using xform_accessor_t = decltype(xform_accessor);
 
         if constexpr (nt::texture_decay<Input>)

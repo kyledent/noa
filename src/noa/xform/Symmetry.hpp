@@ -235,8 +235,10 @@ namespace noa::xform::details {
         auto output_accessor = output_accessor_t(output_span.get(), output_span.strides());
 
         // Batch the optional pre/post matrices.
-        auto pre_inverse_matrices_accessor = xform_into_accessor<true>(pre_inverse_matrices);
-        auto post_inverse_matrices_accessor = xform_into_accessor<true>(post_inverse_matrices);
+        // Not `auto`: gcc 13/14 substitute the type of an enclosing-scope `auto` local, named inside a
+        // generic lambda below, with the lambda's own `auto` parameter type (a compiler bug).
+        decltype(xform_into_accessor<true>(pre_inverse_matrices)) pre_inverse_matrices_accessor = xform_into_accessor<true>(pre_inverse_matrices);
+        decltype(xform_into_accessor<true>(post_inverse_matrices)) post_inverse_matrices_accessor = xform_into_accessor<true>(post_inverse_matrices);
         using pre_inverse_matrices_accessor_t = decltype(pre_inverse_matrices_accessor);
         using post_inverse_matrices_accessor_t = decltype(post_inverse_matrices_accessor);
 
