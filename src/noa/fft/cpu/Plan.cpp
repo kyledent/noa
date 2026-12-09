@@ -312,7 +312,7 @@ namespace noa::fft::cpu {
             if (size <= tmp)
                 return tmp;
         }
-        return size % 2 ? size : (size + 1); // fall back to next even number
+        return size % 2 ? (size + 1) : size; // fall back to next even number
     }
 }
 

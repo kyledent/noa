@@ -1,6 +1,7 @@
 #include <noa/base/Error.hpp>
 #include <noa/fft/core/Layout.hpp>
 #include <noa/fft/core/Transform.hpp>
+#include <noa/fft/Factory.hpp>
 
 #include "Catch.hpp"
 
@@ -117,5 +118,17 @@ TEST_CASE("fft::ranked_shape") {
         rank_check = s1.rank_checked(rank);
         s2 = s1.ranked(rank_check);
         REQUIRE(((s2 == s1) and rank_check == 3));
+    }
+}
+
+TEST_CASE("fft::next_fast_size, beyond the size table") {
+    // Above its table, next_fast_size falls back to the next even number (Factory.hpp). The CPU fallback used to
+    // return size + 1 for an even size, i.e. an odd size.
+    for (noa::isize size: {20000, 20001, 30000, 65535, 100000}) {
+        const noa::isize fast = noa::fft::next_fast_size(size);
+        INFO(size);
+        REQUIRE(fast >= size);
+        REQUIRE(fast % 2 == 0);
+        REQUIRE(fast - size <= 1);
     }
 }
