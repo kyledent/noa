@@ -328,7 +328,9 @@ namespace noa::fft {
         }
 
         if constexpr (R >= 2) {
-            if (options.correct_nyquist) {
+            // With a run-time rank, R is 3 whatever the rank is: test the actual rank too, so that a rank-1 resize
+            // is not corrected here while resize<LAYOUT, 1> (compile-time rank) is not. The option is for rank 2 or 3.
+            if (options.correct_nyquist and rank >= 2) {
                 auto correct_redundant_plane = [&]<bool IS_NEW_RIGHTMOST_FULL_LENGTH>(
                     const auto& plane,
                     usize ranked_axis_to_exclude
