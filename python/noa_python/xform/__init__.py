@@ -5,8 +5,12 @@
 
 Sub-modules: ``geometry`` (matrices), ``euler`` (Euler angles), ``interpolation`` (``Interp``, ``Border`` and the
 real-space interpolators), ``prefilter`` (cubic B-spline prefilter) and ``transform``
-(``transform_2d``, ``transform_3d``). Their functions are re-exported here under noa's names,
-except the generic ``transform.transform``, which would hide the sub-module of that name.
+(``transform_2d``, ``transform_3d``), ``quaternion``, ``polar``, ``interpolation_spectrum``,
+``transform_spectrum``, ``polar_spectrum`` and ``rotational_average``. Their functions are re-exported here under noa's names,
+except the generic ``transform.transform`` and ``transform_spectrum.transform_spectrum``, which
+would hide the sub-modules of those names. ``xform.rotational_average`` is the function; reach
+that module with ``importlib.import_module``. Quaternions stay in ``xform.quaternion``, and the
+coordinate helpers of the polar transforms in ``xform.polar``.
 
 Matrices and vectors are in ``(z, y, x)`` order. A transform takes the *inverse* matrix: it
 maps output coordinates to input coordinates.
@@ -41,4 +45,22 @@ from .prefilter import (  # noqa: F401
     cubic_bspline_prefilter_2d,
     cubic_bspline_prefilter_3d,
 )
+from . import quaternion  # noqa: F401  (its functions share names with others: use xform.quaternion.multiply)
+from .interpolation_spectrum import (  # noqa: F401
+    InterpolatorSpectrum,
+    interpolate_spectrum,
+    is_interpolation_spectrum_window_inbound,
+)
+from .polar import cartesian2polar, polar2cartesian  # noqa: F401
+from .polar_spectrum import spectrum2polar  # noqa: F401
+from .rotational_average import (  # noqa: F401
+    equiphase_average,
+    equiphase_average_2d,
+    equiphase_rescale_1d,
+    equiphase_rescale_and_average_1d,
+    rotational_average,
+    rotational_average_2d,
+    rotational_average_3d,
+)
 from .transform import transform_2d, transform_3d  # noqa: F401
+from .transform_spectrum import transform_spectrum_2d, transform_spectrum_3d  # noqa: F401
