@@ -199,6 +199,8 @@ namespace noa {
             }
         } else if constexpr (MODE == Border::REFLECT) {
             // 0 1 2 3 2 1 0 1 2 3 2 1 |  0 1 2 3  | 2 1 0 1 2 3 2 1 0
+            if (size == 1) // the period below would be 0
+                return T{};
             if (idx < 0)
                 idx = -idx;
             if (idx >= size) {

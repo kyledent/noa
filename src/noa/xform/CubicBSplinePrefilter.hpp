@@ -33,6 +33,8 @@ namespace noa::xform::details {
 
     public:
         NOA_HD static constexpr void filter_inplace(value_type* output, sint_type strides, sint_type size) {
+            if (size == 1)
+                return; // the prefilter of a single sample is the identity (mirrored boundaries)
             // causal initialization and recursion
             value_type* c = output;
             value_type previous_c; // cache the previously calculated c rather than look it up again (faster!)
@@ -55,6 +57,10 @@ namespace noa::xform::details {
             value_type* output, sint_type output_stride,
             sint_type size
         ) {
+            if (size == 1) { // the prefilter of a single sample is the identity (mirrored boundaries)
+                *output = *input;
+                return;
+            }
             // causal initialization and recursion
             value_type* c = output;
             value_type previous_c;  // cache the previously calculated c rather than look it up again (faster!)

@@ -84,3 +84,19 @@ TEST_CASE("xform::InterpSet") {
         REQUIRE(interps[nx::Interp::LINEAR_FAST] == false);
     }
 }
+
+#include <noa/xform/CubicBSplinePrefilter.hpp>
+
+TEST_CASE("xform::details::BSplinePrefilter1d, single sample") {
+    // With mirrored boundaries, the cubic B-spline coefficient of a single sample is the sample itself. The causal
+    // initialisation used to scale it by 4*sqrt(3)-6 (0.928), e.g. along the singleton axis of a (1,H,W) volume.
+    using filter_t = noa::xform::details::BSplinePrefilter1d<noa::f32, noa::isize>;
+    noa::f32 inplace = 3.5f;
+    filter_t::filter_inplace(&inplace, 1, 1);
+    REQUIRE(inplace == 3.5f);
+
+    const noa::f32 input = -2.25f;
+    noa::f32 output = 0;
+    filter_t::filter(&input, 1, &output, 1, 1);
+    REQUIRE(output == -2.25f);
+}
