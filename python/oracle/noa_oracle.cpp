@@ -22,6 +22,7 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <yaml-cpp/yaml.h>
@@ -209,10 +210,11 @@ namespace {
 
     // With an input the spectrum is multiplied by the CTF; without, the CTF itself is written.
     template<typename CTF>
-    void apply_ctf(const Call& call, const CTF& ctf, bool isotropic) {
+    void apply_ctf(const Call& call, const CTF& ctf) {
         const auto shape = call.shape("shape");
         const auto fill = [&](const auto& input, const auto& output) {
-            if (isotropic)
+            // Chosen at compile time: each function only accepts its own kind of CTF.
+            if constexpr (std::is_same_v<CTF, ns::CTFIsotropic<f64>>)
                 ns::ctf_isotropic<"h2h">(input, output, shape, ctf, {.rank = call.rank()});
             else
                 ns::ctf_anisotropic<"h2h">(input, output, shape, ctf, {.rank = call.rank()});
@@ -238,7 +240,7 @@ namespace {
             call.spec["pixel_size"].as<f64>(), call.spec["defocus"].as<f64>(), call.spec["voltage"].as<f64>(),
             call.spec["amplitude"].as<f64>(), call.spec["cs"].as<f64>(), f64_or(call, "phase_shift", 0),
             f64_or(call, "bfactor", 0), f64_or(call, "scale", 1));
-        apply_ctf(call, ctf, true);
+        apply_ctf(call, ctf);
     }
 
     void signal_ctf_anisotropic(const Call& call) {
@@ -249,7 +251,7 @@ namespace {
             ns::DefocusAstigmatic<f64>{defocus.at(0), defocus.at(1), defocus.at(2)},
             call.spec["voltage"].as<f64>(), call.spec["amplitude"].as<f64>(), call.spec["cs"].as<f64>(),
             f64_or(call, "phase_shift", 0), f64_or(call, "bfactor", 0), f64_or(call, "scale", 1));
-        apply_ctf(call, ctf, false);
+        apply_ctf(call, ctf);
     }
 
     // kind: 0 lowpass, 1 highpass, 2 bandpass. As for the CTF, an input is filtered, no input gives the filter.
@@ -276,7 +278,7 @@ namespace {
         } else {
             execute_generate(call, [&] {
                 auto output = noa::empty<f32>(shape.rfft(), call.options);
-                filter(noa::Empty{}, output);
+                filter(Array<f32, 4>{}, output); // an empty input of the output's type: "no input", as `{}` in noa's tests
                 return output;
             });
         }

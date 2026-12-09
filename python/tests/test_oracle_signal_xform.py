@@ -10,7 +10,7 @@ import math
 import numpy as np
 import pytest
 from conftest import to_np
-from oracle import as_bdhw, requires_oracle, run_oracle
+from oracle import requires_oracle, run_oracle
 
 from noa_python import fft as nf
 from noa_python import signal as ns

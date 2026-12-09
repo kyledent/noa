@@ -42,7 +42,7 @@ from typing import Sequence
 
 import numpy as np
 
-from ..backend import array_namespace, complex_dtype, real_dtype
+from ..backend import array_namespace, real_dtype
 from ..fft.frequency import frequency_grid, rank_checked, rfft_shape
 from ..fft.layout import Layout
 from ..signal.ctf import CTFAnisotropic, CTFIsotropic
