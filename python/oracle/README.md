@@ -43,6 +43,24 @@ shapes and the files are read as flat data.
 | `fft.c2c` | `shape`, `rank`, `norm`, `sign` (-1 forward, 1 backward) | `noa::fft::c2c` |
 | `fft.next_fast_size` | `sizes` | `noa::fft::next_fast_size`, one result per line on stdout |
 
+The spectrum operations below are fixed to the `h` layout (the half transform, as `fft.r2c`
+writes it), because the layout is a template argument in noa; the other layouts are remaps of it.
+With an input they apply the CTF or filter to it (complex64); with `"inputs": []` they write the
+CTF or filter itself (float32).
+
+| `op` | Arguments | noa call |
+|---|---|---|
+| `signal.ctf_isotropic` | `shape`, `rank`, `pixel_size` (A), `defocus` (um), `voltage` (kV), `amplitude`, `cs` (mm), `phase_shift` (rad), `bfactor` (A^2), `scale` | `noa::signal::ctf_isotropic` with a double-precision CTF |
+| `signal.ctf_anisotropic` | as above with `pixel_size` `[h, w]` and `defocus` `[value, astigmatism, angle (rad)]`; rank 2 | `noa::signal::ctf_anisotropic` |
+| `signal.lowpass`, `signal.highpass` | `shape`, `cutoff` `[c]`, `width` `[w]` | `noa::signal::lowpass_3d`, `highpass_3d` |
+| `signal.bandpass` | `shape`, `cutoff` `[highpass, lowpass]`, `width` `[highpass, lowpass]` | `noa::signal::bandpass_3d` |
+| `signal.phase_shift` | `shape`, `shift` (`[y, x]` or `[z, y, x]`, read as float32), `fftfreq_cutoff` | `noa::signal::phase_shift_2d`, `phase_shift_3d` |
+| `signal.standardize_ifft` | `shape`, `rank`, `norm` | `noa::signal::standardize_ifft` |
+| `xform.cubic_bspline_prefilter` | `shape`, `rank` | `noa::xform::cubic_bspline_prefilter` |
+| `xform.transform` | `shape`, `matrix` (inverse, truncated, row by row in `(z, y, x)` order: 6 values for 2-D, 12 for 3-D), `interp` (`nearest`, `linear`, `cubic`, `cubic_bspline`, `lanczos4/6/8`), `border` (`zero`, `value`, `clamp`, `periodic`, `mirror`, `reflect`), `cvalue` | `noa::xform::transform_2d`, `transform_3d`; no prefilter is applied |
+
+For these operations the timed region includes allocating the output array.
+
 ### Timing mode
 
 With `"repeat": N` (N > 0) in the spec, the operation is called once as usual and its output is
