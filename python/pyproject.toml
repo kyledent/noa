@@ -26,7 +26,7 @@ io = ["mrcfile", "tifffile"]
 test = ["pytest>=7"]
 
 [tool.setuptools]
-packages = ["noa_python", "noa_python.fft", "noa_python.signal"]
+packages = ["noa_python", "noa_python.fft", "noa_python.signal", "noa_python.xform"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

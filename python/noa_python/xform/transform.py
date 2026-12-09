@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (c) 2026, Diamond Light Source
+# Ported from noa (T. Frosio), src/noa/xform/Transform.hpp.
+"""Real-space affine transforms of 2-D and 3-D arrays.
+
+**The matrix is the inverse transform.** For every output index ``(z, y, x)`` the functions
+compute ``inverse_matrix @ (z, y, x, 1)`` and interpolate the input there:
+
+    output[z, y, x] = input(inverse_matrix @ (z, y, x, 1))
+
+So the matrix maps *output* coordinates to *input* coordinates. To apply a forward transform
+``A`` to the image (e.g. ``A = translate(c) @ affine(rotate(a)) @ translate(-c)`` to rotate by
+``a`` about ``c``), pass its inverse: ``numpy.linalg.inv(A)``, or the product of the inverses in
+reverse order, ``translate(c) @ affine(rotate(-a)) @ translate(-c)``. Examples, with the
+conventions of ``noa_python.xform.geometry``:
+
+- ``translate(-s)`` moves the content by ``+s``: with integer ``s`` and ``Border.PERIODIC`` it is
+  ``numpy.roll(input, s)``.
+- ``translate(c) @ affine(rotate(-pi / 2)) @ translate(-c)`` with ``c = (n // 2, n // 2)`` and an
+  odd ``n`` turns the content of an ``n x n`` image by +90 degrees (``x`` towards ``y``), which
+  is ``numpy.rot90(input, k=-1)``.
+
+The centre of an axis of size ``n`` is ``n // 2``, as everywhere in noa.
+
+Cubic B-spline: as in noa's array interface, the functions do **not** prefilter. With
+``Interp.CUBIC_BSPLINE``, pass ``cubic_bspline_prefilter(input)`` to interpolate; raw data are
+smoothed. (noa's ``Texture`` prefilters by default; textures are not ported.)
+"""
+from __future__ import annotations
+
+from typing import Sequence
+
+import numpy as np
+
+from ..backend import array_namespace, is_cupy
+from .interpolation import Border, Interp, interpolate
+
+
+def _matrix_elements(xp, matrices, rank: int):
+    """The top ``rank`` rows of the matrices as ``element(r, c)``, with their batch shape and dtype."""
+    host_single = False
+    if is_cupy(matrices):
+        if xp is np:
+            raise TypeError("NumPy and CuPy arrays cannot be mixed in one call")
+    elif xp is not np:
+        # A single matrix is a parameter, like noa's Mat, and may live on the host. An array of
+        # matrices is data and has to be on the device of the input, as in noa.
+        matrices = np.asarray(matrices)
+        if matrices.ndim != 2:
+            raise TypeError("an array of matrices should be a CuPy array, like the input")
+        host_single = True
+    else:
+        matrices = np.asarray(matrices)
+    if matrices.ndim < 2 or tuple(matrices.shape[-2:]) not in ((rank, rank + 1), (rank + 1, rank + 1)):
+        raise ValueError(
+            f"a {rank}-D transform needs {rank}x{rank + 1} or {rank + 1}x{rank + 1} affine matrices, "
+            f"but got shape {tuple(matrices.shape)}"
+        )
+    # The precision of the matrices is the precision of the coordinates.
+    if matrices.dtype != np.float32:
+        matrices = matrices.astype(np.float64)
+    batch = tuple(int(s) for s in matrices.shape[:-2])
+
+    if host_single:
+        def element(r, c):
+            return matrices.dtype.type(matrices[r, c])
+    else:
+        def element(r, c):
+            return matrices[..., r, c].reshape(batch + (1,) * rank)
+
+    return element, batch, matrices.dtype
+
+
+def transform(
+    input,
+    inverse_matrices,
+    *,
+    rank: int,
+    interp: Interp | str = Interp.LINEAR,
+    border: Border | str = Border.ZERO,
+    cvalue=0,
+    output_shape: Sequence[int] | None = None,
+):
+    """Apply one or several 2-D or 3-D affine transforms (noa ``transform``).
+
+    Parameters
+    ----------
+    input:
+        ``(B.., H, W)`` for ``rank=2`` or ``(B.., D, H, W)`` for ``rank=3``; float32, float64,
+        complex64 or complex128.
+    inverse_matrices:
+        The inverse affine matrices, mapping output to input coordinates, in ``(z, y, x)``
+        order: ``(R, R + 1)`` (truncated) or ``(R + 1, R + 1)`` with ``R = rank``; the last row
+        of a square matrix is not read. Either one matrix, or an array ``(Bm.., ., .)`` of
+        them, one per batch element. Their dtype (float32, or else float64) is the precision
+        in which the coordinates are computed. A linear ``(R, R)`` matrix is not accepted, as
+        in noa: wrap it with ``geometry.affine``.
+        A single matrix may be a NumPy array (or nested sequence) whatever the input is; an
+        array of matrices must be of the same kind as the input.
+    rank:
+        2 or 3.
+    interp, border, cvalue:
+        Interpolation method (default LINEAR), border mode (default ZERO; NOTHING is not
+        supported) and the constant of ``Border.VALUE``.
+    output_shape:
+        ``(Ho, Wo)`` or ``(Do, Ho, Wo)`` of the output; the input's by default. The output
+        window starts at the same index as the input window: a translation in the matrix moves
+        the window.
+
+    Returns
+    -------
+    A new array ``(Bo.., [Do,] Ho, Wo)`` of the dtype of ``input``, where ``Bo..`` is the batch
+    shape of the input broadcast against that of the matrices.
+
+    See the module docstring for the direction of the transform and for cubic B-splines.
+    """
+    if rank not in (2, 3):
+        raise ValueError(f"rank should be 2 or 3, but got {rank}")
+    xp = array_namespace(input)
+    if input.ndim < rank:
+        raise ValueError(f"a {rank}-D transform needs an input with {rank} or more axes, got {input.ndim}")
+    if input.size == 0:
+        raise ValueError("empty array detected")
+    first = input.ndim - rank
+    if output_shape is None:
+        output_shape = input.shape[first:]
+    output_shape = tuple(int(s) for s in output_shape)
+    if len(output_shape) != rank or any(s <= 0 for s in output_shape):
+        raise ValueError(f"output_shape should be {rank} positive sizes, but got {output_shape}")
+
+    element, matrix_batch, coord_dtype = _matrix_elements(xp, inverse_matrices, rank)
+
+    # coordinates = inverse_matrix @ (z, y, x, 1), as a left fold over the columns (noa's dot).
+    axes = []
+    for axis, size in enumerate(output_shape):
+        shape = [1] * rank
+        shape[axis] = size
+        axes.append(xp.arange(size, dtype=coord_dtype).reshape(shape))
+    components = []
+    for r in range(rank):
+        acc = element(r, 0) * axes[0]
+        for c in range(1, rank):
+            acc = acc + element(r, c) * axes[c]
+        acc = acc + element(r, rank)
+        components.append(xp.broadcast_to(acc, matrix_batch + output_shape))
+    coordinates = xp.stack(components, axis=-1)  # (Bm.., [Do,] Ho, Wo, R)
+
+    if not matrix_batch:
+        return interpolate(input, coordinates, interp, border, cvalue)
+    # One matrix per batch element: align the two sets of batch axes on the right.
+    n_batch = max(first, len(matrix_batch))
+    input = input.reshape((1,) * (n_batch - first) + tuple(input.shape))
+    coordinates = coordinates.reshape((1,) * (n_batch - len(matrix_batch)) + tuple(coordinates.shape))
+    return interpolate(input, coordinates, interp, border, cvalue, per_batch=True)
+
+
+def transform_2d(
+    input,
+    inverse_matrices,
+    *,
+    interp: Interp | str = Interp.LINEAR,
+    border: Border | str = Border.ZERO,
+    cvalue=0,
+    output_shape: Sequence[int] | None = None,
+):
+    """Apply one or several 2-D affine transforms: :func:`transform` with ``rank=2``.
+
+    ``inverse_matrices`` are 2x3 or 3x3 ``(y, x)`` matrices mapping output to input coordinates.
+    """
+    return transform(
+        input, inverse_matrices, rank=2, interp=interp, border=border, cvalue=cvalue,
+        output_shape=output_shape,
+    )
+
+
+def transform_3d(
+    input,
+    inverse_matrices,
+    *,
+    interp: Interp | str = Interp.LINEAR,
+    border: Border | str = Border.ZERO,
+    cvalue=0,
+    output_shape: Sequence[int] | None = None,
+):
+    """Apply one or several 3-D affine transforms: :func:`transform` with ``rank=3``.
+
+    ``inverse_matrices`` are 3x4 or 4x4 ``(z, y, x)`` matrices mapping output to input coordinates.
+    """
+    return transform(
+        input, inverse_matrices, rank=3, interp=interp, border=border, cvalue=cvalue,
+        output_shape=output_shape,
+    )
