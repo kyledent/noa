@@ -1,0 +1,42 @@
+# noa vs noa-python benchmark cases. One registry drives both sides: noa_bench turns each case into a
+# noa_python call and into a noa_oracle spec. Shapes are 4-D BDHW logical shapes (real-space).
+# Excluded until their C++ tests pass: transform_spectrum, Fourier insert/extract/rasterize.
+
+defaults:
+  warmup: 3
+  repeat: 20
+  # Cases above this many elements are skipped in the single-thread CPU configuration (recorded as skipped).
+  cpu1_max_elements: 16777216    # 4096^2 or 256^3
+
+sizes:
+  2d: [[1, 1, 256, 256], [1, 1, 1024, 1024], [1, 1, 4096, 4096]]
+  3d: [[1, 64, 64, 64], [1, 128, 128, 128], [1, 256, 256, 256], [1, 512, 512, 512]]
+  2d_batch: [[16, 1, 512, 512]]
+
+cases:
+  # ---- fft ----
+  - {id: fft.r2c,          op: fft.r2c,  input: real,     rank: [2, 3], sizes: [2d, 3d, 2d_batch]}
+  - {id: fft.c2r,          op: fft.c2r,  input: rfft,     rank: [2, 3], sizes: [2d, 3d, 2d_batch]}
+  - {id: fft.remap.h2hc,   op: fft.remap, layout: h2hc, input: rfft, rank: [2, 3], sizes: [2d, 3d]}
+  - {id: fft.remap.fc2h,   op: fft.remap, layout: fc2h, input: full_centred, rank: [2, 3], sizes: [2d, 3d]}
+  - {id: fft.resize.crop,  op: fft.resize, layout: h, input: rfft, scale: 0.5, correct_nyquist: true,
+     rank: [2, 3], sizes: [2d, 3d]}
+  - {id: fft.resize.pad,   op: fft.resize, layout: h, input: rfft, scale: 2.0, rank: [2, 3], sizes: [2d, 3d]}
+
+  # ---- signal ----
+  - {id: signal.lowpass,     op: signal.lowpass,  layout: h2h, input: rfft, pass: [0.4, 0.05],
+     rank: [2, 3], sizes: [2d, 3d]}
+  - {id: signal.bandpass,    op: signal.bandpass, layout: h2h, input: rfft, pass: [0.05, 0.02, 0.4, 0.05],
+     rank: [2, 3], sizes: [2d, 3d]}
+  - {id: signal.phase_shift, op: signal.phase_shift, layout: h2h, input: rfft, shifts: [12.5, -7.25, 3.5],
+     rank: [2, 3], sizes: [2d, 3d]}
+  - {id: signal.standardize, op: signal.standardize_ifft, layout: h2h, input: rfft, rank: [2, 3], sizes: [2d, 3d]}
+
+  # ---- xform ----
+  - {id: xform.transform.linear,  op: xform.transform, interp: linear,        input: real, rank: [2, 3],
+     rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], sizes: [2d, 3d]}
+  - {id: xform.transform.bspline, op: xform.transform, interp: cubic_bspline, input: real, rank: [2, 3],
+     rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], prefilter: true, sizes: [2d, 3d]}
+  - {id: xform.transform.lanczos8, op: xform.transform, interp: lanczos8,     input: real, rank: [2],
+     rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], sizes: [2d]}
+  - {id: xform.prefilter,         op: xform.cubic_bspline_prefilter, input: real, rank: [2, 3], sizes: [2d, 3d]}
