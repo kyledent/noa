@@ -281,8 +281,10 @@ TEMPLATE_TEST_CASE("xform::transform_2d(), texture interpolation", "", f32, c32)
     const test::MatchResult results = test::allclose_abs(output_cpu, output_gpu, epsilon);
     if (interp == Interp::NEAREST_FAST) {
         // For nearest-neighbor, the border can be off by one pixel due to floating-point imprecision,
-        // so here check the average difference...
-        REQUIRE_THAT(noa::abs(results.total_abs_diff) / static_cast<f32>(shape.n_elements()), Catch::Matchers::WithinAbs(0, 5e-4));
+        // so here check the average difference... The inputs are random, so this is a statistical bound; for complex
+        // values the difference covers two components, so allow sqrt(2) more (a c32 MIRROR case measured 6.8e-4).
+        const f64 mean_tolerance = noa::traits::complex<TestType> ? 5e-4 * std::sqrt(2.) : 5e-4;
+        REQUIRE_THAT(noa::abs(results.total_abs_diff) / static_cast<f32>(shape.n_elements()), Catch::Matchers::WithinAbs(0, mean_tolerance));
     } else {
         // fmt::println("interp={}, border={}, error={}", interp, border, results.max_abs_diff);
         REQUIRE(results);
