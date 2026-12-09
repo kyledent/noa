@@ -220,8 +220,9 @@ def cartesian2polar_coordinates(
     noa's six-argument ``cartesian2polar``; the inverse of :func:`polar2cartesian_coordinates`
     for angles in ``[0, 2 pi)``. Returns ``(.., 2)``.
 
-    The C++ function subtracts the centre from a ``const`` reference and so cannot be
-    instantiated (and nothing in noa calls it); this is what it is documented to compute.
+    ``phi = atan2(y - centre_y, x - centre_x)`` moved to ``[0, 2 pi)``, ``rho`` the distance to
+    the centre, then :func:`phi2polar` and :func:`rho2polar`. The input is not modified (the C++
+    takes the coordinate by value).
     """
     xp, c = _vector(cartesian_coordinate, sizes=(2,))
     t = c.dtype.type

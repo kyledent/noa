@@ -76,12 +76,12 @@ def test_noa_rotations_case(xp, rng):
     pure = xp.concatenate((v, xp.zeros((1000, 1))), axis=-1)
     v2 = to_np(nq.multiply(nq.multiply(q, pure), nq.conj(q)))
     v3 = to_np((nq.quaternion2matrix(q) @ v[..., None])[..., 0])
-    # from_matrix gets a component of size c to ~eps / c; the smallest of these 4000 is ~1e-4,
-    # hence 1e-10. noa asks 1e-6.
-    np.testing.assert_allclose(v1, v0, rtol=0, atol=1e-10)
-    np.testing.assert_allclose(v2[:, :3], v0, rtol=0, atol=1e-10)
-    np.testing.assert_allclose(v2[:, 3], 0.0, rtol=0, atol=1e-10)
-    np.testing.assert_allclose(v3, v0, rtol=0, atol=1e-10)
+    # Every component of the quaternion is good to a few ulp of 1, and the vectors are shorter
+    # than 2: 1e-13 leaves margin. noa asks 1e-6.
+    np.testing.assert_allclose(v1, v0, rtol=0, atol=1e-13)
+    np.testing.assert_allclose(v2[:, :3], v0, rtol=0, atol=1e-13)
+    np.testing.assert_allclose(v2[:, 3], 0.0, rtol=0, atol=1e-13)
+    np.testing.assert_allclose(v3, v0, rtol=0, atol=1e-13)
 
 
 def test_quaternion2matrix_is_scipy(xp):
@@ -101,11 +101,11 @@ def test_matrix2quaternion_is_scipy(xp):
     assert type(got) is xp.ndarray and got.shape == (200, 4) and got.dtype == np.float64
     got = to_np(got)
     assert (got[:, 3] >= 0).all()
-    # The magnitudes are sqrt(1 +- diagonal) / 2: a component of size c is good to ~eps / c.
-    # The smallest of these 800 components is ~1e-3, so 1e-9 leaves margin.
+    # Only the largest component is a square root of the diagonal; the others are off-diagonal
+    # sums divided by it. Every component, whatever its size, is good to a few ulp of 1.
     error = abs(got - q).max()
-    assert error < 1e-9, f"max |q - q_scipy| = {error:.3g}"
-    np.testing.assert_allclose(to_np(nq.quaternion2matrix(xp.asarray(got))), m, rtol=0, atol=1e-10)
+    assert error < 1e-14, f"max |q - q_scipy| = {error:.3g}"
+    np.testing.assert_allclose(to_np(nq.quaternion2matrix(xp.asarray(got))), m, rtol=0, atol=1e-14)
 
 
 def test_controls_for_the_two_orders():
@@ -183,8 +183,8 @@ def test_single_precision_is_preserved(xp, rng):
         assert type(got) is xp.ndarray and got.dtype == np.float32
         # float32 products and sums of values of order 1 (the vectors reach ~3): a few 1e-7.
         np.testing.assert_allclose(to_np(got), expected, rtol=0, atol=5e-6)
-    # matrix2quaternion divides the rounding error by the size of the component, so it is tested
-    # in single precision on rotations whose four components are all large.
+    # matrix2quaternion, here on rotations whose four components are all large (small components:
+    # test_round_trip_random_and_near_identity, test_small_components_are_accurate_in_single_precision).
     q64 = rng.uniform(0.3, 0.7, (100, 4)) * rng.choice([-1.0, 1.0], (100, 4))
     q64[:, 3] = abs(q64[:, 3])
     q64 /= np.linalg.norm(q64, axis=1, keepdims=True)
@@ -197,25 +197,214 @@ def test_single_precision_is_preserved(xp, rng):
     assert nq.rotate(q32, xp.asarray(v)).dtype == np.float64
 
 
-def test_half_turn_signs_follow_noa(xp):
-    """At exactly pi the signs come from differences that are zero: noa's formula, reproduced.
+# ---------------------------------------------------------------------------------------------
+# matrix2quaternion: Shepperd's method (noa Quaternion::from_matrix)
+# ---------------------------------------------------------------------------------------------
+# Half-turn axes, (z, y, x). The first six are those of noa's own test; the others have three
+# non-zero components of mixed signs.
+HALF_TURN_AXES_ZYX = [
+    (0.0, -math.sqrt(0.5), math.sqrt(0.5)),
+    (math.sqrt(0.5), math.sqrt(0.5), 0.0),
+    (-math.sqrt(0.5), 0.0, math.sqrt(0.5)),
+    (0.0, 0.0, 1.0),
+    (1.0, 0.0, 0.0),
+    (0.6, -0.8, 0.0),
+    (1 / math.sqrt(14.0), -2 / math.sqrt(14.0), 3 / math.sqrt(14.0)),
+    (-1 / math.sqrt(3.0), -1 / math.sqrt(3.0), 1 / math.sqrt(3.0)),
+    (2 / 3, -1 / 3, -2 / 3),
+    (-0.48, 0.6, 0.64),
+]
+MIXED_SIGN = [min(a) < 0 < max(a) for a in HALF_TURN_AXES_ZYX]
 
-    A half turn about the axis a is 2 a a^T - 1, a symmetric matrix. About (x, y) = (1, 1)/sqrt(2)
-    the quaternion comes back; about (1, -1)/sqrt(2) it comes back as the first one.
+
+def half_turn_matrix(axis):
+    """A rotation by pi about the unit vector a is 2 a a^T - 1 (in any order of the axes)."""
+    a = np.asarray(axis, dtype=np.float64)
+    return 2.0 * np.outer(a, a) - np.eye(3)
+
+
+def diagonal_only_matrix2quaternion(m):
+    """The formula noa had before its fix: magnitudes from the diagonal, signs by copysign. A control."""
+    w = math.sqrt(max(0.0, 1 + m[2][2] + m[1][1] + m[0][0])) / 2
+    z = math.copysign(math.sqrt(max(0.0, 1 - m[2][2] - m[1][1] + m[0][0])) / 2, m[1][2] - m[2][1])
+    y = math.copysign(math.sqrt(max(0.0, 1 - m[2][2] + m[1][1] - m[0][0])) / 2, m[2][0] - m[0][2])
+    x = math.copysign(math.sqrt(max(0.0, 1 + m[2][2] - m[1][1] - m[0][0])) / 2, m[0][1] - m[1][0])
+    return np.array([z, y, x, w])
+
+
+def up_to_sign(got, expected):
+    """max |got -+ expected| per quaternion, the smaller of the two: q and -q are one rotation."""
+    return np.minimum(abs(got - expected).max(axis=-1), abs(got + expected).max(axis=-1))
+
+
+def scipy_matrix_of(q_zyxw):
+    return Rotation.from_quat(np.asarray(q_zyxw, dtype=np.float64)[..., ZYXW_FROM_XYZW]).as_matrix()[..., ::-1, ::-1]
+
+
+def test_noa_half_turn_case(xp):
+    """noa's "from_matrix, rotations by pi" case: six half turns, the matrix made by to_matrix."""
+    for axis in HALF_TURN_AXES_ZYX[:6]:
+        expected = np.array([axis[0], axis[1], axis[2], 0.0])
+        matrix = nq.quaternion2matrix(xp.asarray(expected))
+        got = nq.matrix2quaternion(matrix)
+        assert type(got) is xp.ndarray and got.shape == (4,) and got.dtype == np.float64
+        same = abs(to_np(got) - expected).sum()
+        opposite = abs(to_np(got) + expected).sum()
+        assert min(same, opposite) < 1e-12, str(axis)  # noa's tolerance
+        np.testing.assert_allclose(to_np(nq.quaternion2matrix(got)), to_np(matrix), rtol=0, atol=1e-12,
+                                   err_msg=str(axis))
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_half_turns_about_any_axis(xp, dtype):
+    """Rotations by exactly pi, also about axes whose components have opposite signs.
+
+    The matrices are 2 a a^T - 1, exactly symmetric, so w is exactly zero and the signs can only
+    come from the off-diagonal sums.
     """
-    s = math.sqrt(0.5)
-    same = np.array([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]])[::-1, ::-1].copy()  # (x, y, z) -> (z, y, x)
-    mixed = np.array([[0.0, -1, 0], [-1, 0, 0], [0, 0, -1]])[::-1, ::-1].copy()
-    q_same = nq.matrix2quaternion(xp.asarray(same))
-    np.testing.assert_allclose(to_np(q_same), [0.0, s, s, 0.0], rtol=0, atol=1e-15)
-    np.testing.assert_allclose(to_np(nq.quaternion2matrix(q_same)), same, rtol=0, atol=1e-15)
-    q_mixed = nq.matrix2quaternion(xp.asarray(mixed))
-    np.testing.assert_allclose(to_np(q_mixed), [0.0, s, s, 0.0], rtol=0, atol=1e-15)  # should be (0, -s, s, 0)
-    assert abs(to_np(nq.quaternion2matrix(q_mixed)) - mixed).max() == pytest.approx(2.0, abs=1e-14)
-    # A hair away from pi the signs are right again.
-    near = Rotation.from_rotvec((math.pi - 1e-6) * np.array([s, -s, 0.0])).as_matrix()[::-1, ::-1].copy()
-    q_near = to_np(nq.matrix2quaternion(xp.asarray(near)))
-    np.testing.assert_allclose(q_near[:3], [0.0, -s, s], rtol=0, atol=1e-6)
+    axes = np.array(HALF_TURN_AXES_ZYX)
+    matrices = np.stack([half_turn_matrix(a) for a in axes])
+    got = nq.matrix2quaternion(xp.asarray(matrices.astype(dtype)))
+    assert type(got) is xp.ndarray and got.shape == (len(axes), 4) and got.dtype == dtype
+    got = to_np(got).astype(np.float64)
+    assert (got[:, 3] >= 0).all()
+    # float64: a few ulp of 1. float32: the matrix elements are rounded to 6e-8 and enter linearly.
+    tolerance = 1e-14 if dtype == np.float64 else 1e-6
+    expected = np.concatenate((axes, np.zeros((len(axes), 1))), axis=1)
+    assert up_to_sign(got, expected).max() < tolerance
+    assert abs(got[:, 3]).max() < tolerance
+    # The rotation is the right one: our matrix, SciPy's matrix of our quaternion, SciPy's quaternion.
+    rebuilt = to_np(nq.quaternion2matrix(xp.asarray(got.astype(dtype))))
+    np.testing.assert_allclose(rebuilt, matrices, rtol=0, atol=4 * tolerance)
+    np.testing.assert_allclose(scipy_matrix_of(got), matrices, rtol=0, atol=4 * tolerance)
+    q_scipy = Rotation.from_matrix(matrices[:, ::-1, ::-1]).as_quat()[:, ZYXW_FROM_XYZW]
+    assert up_to_sign(got, q_scipy).max() < tolerance
+    # Control: the diagonal-only formula gives another rotation for every mixed-sign axis (its
+    # imaginary parts are all >= 0), and the right one for the others.
+    assert sum(MIXED_SIGN) >= 6
+    for matrix, mixed in zip(matrices, MIXED_SIGN):
+        old = diagonal_only_matrix2quaternion(matrix)
+        error = abs(scipy_matrix_of(old) - matrix).max()
+        # (1e-6, not 1e-14: where 2 a_i^2 - 1 rounds to an ulp, it returns sqrt(ulp) for a zero.)
+        assert (error > 0.1) if mixed else (error < 1e-6)
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("delta", [0.0, 1e-12, 1e-9, 1e-7, 1e-6])
+def test_rotations_next_to_pi(xp, rng, dtype, delta):
+    """Rotations by pi - delta and pi + delta, delta <= 1e-6 rad, about 200 random axes.
+
+    Expected quaternion in closed form, (axis sin(angle / 2), cos(angle / 2)); matrix from SciPy.
+    """
+    axes_xyz = rng.normal(size=(200, 3))
+    axes_xyz /= np.linalg.norm(axes_xyz, axis=1, keepdims=True)
+    for angle in (math.pi - delta, math.pi + delta):
+        matrices = Rotation.from_rotvec(angle * axes_xyz).as_matrix()[:, ::-1, ::-1].copy()
+        expected = np.concatenate((axes_xyz[:, ::-1] * math.sin(angle / 2), np.full((200, 1), math.cos(angle / 2))),
+                                  axis=1)
+        got = nq.matrix2quaternion(xp.asarray(matrices.astype(dtype)))
+        assert type(got) is xp.ndarray and got.dtype == dtype
+        rebuilt = to_np(nq.quaternion2matrix(got))
+        got = to_np(got).astype(np.float64)
+        assert (got[:, 3] >= 0).all()
+        if dtype == np.float64:
+            # A few ulp of 1 in the matrix and in the quaternion; 1e-14 leaves margin.
+            assert up_to_sign(got, expected).max() < 1e-14
+            np.testing.assert_allclose(rebuilt, matrices, rtol=0, atol=1e-14)
+            if delta >= 1e-9 and angle < math.pi:
+                # w = sin(delta / 2) is far above the rounding error: the sign is determined.
+                assert abs(got - expected).max() < 1e-14
+            if delta >= 1e-9 and angle > math.pi:
+                # w < 0 in the closed form: the result is its opposite, with w > 0.
+                assert abs(got + expected).max() < 1e-14 and (got[:, 3] > 0).all()
+        else:
+            # The float32 matrix is the rotation rounded to 6e-8 per element; these errors enter the
+            # quaternion linearly (times <= 1/2, two per component) and the rebuilt matrix twice more.
+            # Here w (<= 5e-7) is of the size of that error, so only the rotation is compared.
+            assert up_to_sign(got, expected).max() < 1e-6
+            np.testing.assert_allclose(rebuilt, matrices, rtol=0, atol=2e-6)
+        np.testing.assert_allclose(scipy_matrix_of(got), matrices, rtol=0,
+                                   atol=1e-14 if dtype == np.float64 else 2e-6)
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_round_trip_random_and_near_identity(xp, rng, dtype):
+    """matrix -> quaternion -> matrix, and the quaternion against the one the matrix was made of."""
+    q_random, m_random, _ = scipy_rotations(2000)
+    # Near the identity: rotation vectors of length 1e-3 to 1e-9 rad, and the identity itself.
+    lengths = 10.0 ** rng.uniform(-9, -3, (500, 1))
+    directions = rng.normal(size=(500, 3))
+    rotvecs = np.concatenate((lengths * directions / np.linalg.norm(directions, axis=1, keepdims=True),
+                              np.zeros((1, 3))))
+    near = Rotation.from_rotvec(rotvecs)
+    q_near = near.as_quat()[:, ZYXW_FROM_XYZW]
+    q_near = q_near * np.where(q_near[:, 3:] < 0, -1.0, 1.0)
+    m_near = near.as_matrix()[:, ::-1, ::-1].copy()
+    # float64: a few ulp of 1. float32: the matrix is rounded to 6e-8 per element, see above.
+    q_tolerance, m_tolerance = (1e-14, 1e-14) if dtype == np.float64 else (1e-6, 2e-6)
+    for q, m in ((q_random, m_random), (q_near, m_near)):
+        got = nq.matrix2quaternion(xp.asarray(m.astype(dtype)))
+        assert type(got) is xp.ndarray and got.shape == q.shape and got.dtype == dtype
+        rebuilt = to_np(nq.quaternion2matrix(got))
+        got = to_np(got).astype(np.float64)
+        assert (got[:, 3] >= 0).all()
+        assert abs(np.linalg.norm(got, axis=1) - 1).max() < q_tolerance
+        error = abs(got - q).max()
+        assert error < q_tolerance, f"max |q - q_scipy| = {error:.3g}"
+        np.testing.assert_allclose(rebuilt, m, rtol=0, atol=m_tolerance)
+    # The identity gives exactly (0, 0, 0, 1).
+    np.testing.assert_array_equal(to_np(nq.matrix2quaternion(xp.asarray(np.eye(3, dtype=dtype)))), [0, 0, 0, 1])
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_every_branch_and_sign(xp, dtype):
+    """Each of w, x, y, z as the largest component, with every combination of signs of the others."""
+    cases = []
+    for largest in range(4):  # index in (z, y, x, w)
+        for signs in np.ndindex(2, 2, 2, 2):
+            q = np.full(4, 0.25)
+            q[largest] = 0.9
+            q *= 1.0 - 2.0 * np.array(signs)
+            if q[3] < 0:
+                continue  # the same rotations as the cases with w > 0
+            cases.append(q / np.linalg.norm(q))
+    cases.append(np.full(4, 0.5))  # a four-way tie
+    q = np.array(cases)
+    assert q.shape == (33, 4)
+    m = scipy_matrix_of(q).copy()
+    got = nq.matrix2quaternion(xp.asarray(m.astype(dtype)))
+    assert got.dtype == dtype
+    np.testing.assert_allclose(to_np(got), q, rtol=0, atol=1e-14 if dtype == np.float64 else 1e-6)
+    # One matrix at a time (no batch axis) gives the same values.
+    for i in (0, 9, 17, 25, 32):
+        one = nq.matrix2quaternion(xp.asarray(m[i].astype(dtype)))
+        assert one.shape == (4,) and one.dtype == dtype
+        np.testing.assert_array_equal(to_np(one), to_np(got)[i])
+
+
+def test_small_components_are_accurate_in_single_precision(xp):
+    """The accuracy no longer depends on the size of the component.
+
+    A rotation by 1e-3 rad about z, in float32: z = sin(5e-4). Taken from the diagonal, z is
+    sqrt(2 - 2 cos(1e-3)) / 2, and 1 - cos(1e-3) = 5e-7 is only 8.4 float32 ulp of 1: z comes out
+    2 % off. Taken from the off-diagonal elements (+-sin(1e-3)) it is good to float32 rounding.
+    """
+    angle = 1e-3
+    c, s = np.float32(math.cos(angle)), np.float32(math.sin(angle))
+    # (z, y, x) matrix of a rotation about z, which takes x towards y.
+    matrix = np.array([[1, 0, 0], [0, c, s], [0, -s, c]], dtype=np.float32)
+    np.testing.assert_allclose(matrix, scipy_matrix_of([math.sin(angle / 2), 0, 0, math.cos(angle / 2)]), rtol=0,
+                               atol=1e-7)  # the matrix is the one meant
+    got = nq.matrix2quaternion(xp.asarray(matrix))
+    assert got.dtype == np.float32
+    got = to_np(got).astype(np.float64)
+    z = math.sin(angle / 2)
+    assert abs(got[0] - z) < 1e-9  # relative 2e-6 of 5e-4: a few float32 ulp
+    np.testing.assert_allclose(got, [z, 0.0, 0.0, math.cos(angle / 2)], rtol=0, atol=1e-7)
+    # Control: the diagonal-only formula, in float32, is off by 1e-5 on the same matrix.
+    one = np.float32(1)
+    old_z = float(np.sqrt(max(np.float32(0), one - matrix[2, 2] - matrix[1, 1] + matrix[0, 0])) / np.float32(2))
+    assert abs(old_z - z) > 5e-6
 
 
 def test_shapes_and_errors(xp):

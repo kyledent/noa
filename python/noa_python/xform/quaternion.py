@@ -59,25 +59,48 @@ def matrix2quaternion(matrix):
     noa ``matrix2quaternion`` / ``Quaternion::from_matrix``. Only pure rotations: no scaling, no
     reflection. The result has ``w >= 0``.
 
-    The magnitudes come from the diagonal and the signs of z, y, x from the differences of the
-    off-diagonal elements, as in noa. For a rotation by exactly pi these differences are zero
-    and the three imaginary parts all come out non-negative, which is the wrong rotation when
-    the axis has components of opposite signs.
+    Shepperd's method, as in noa: with ``ww, xx, yy, zz = 1 +- the diagonal`` (four times the
+    squared components), the largest component is ``sqrt(largest) / 2`` and the three others are
+    sums or differences of off-diagonal elements divided by four times it. The first of
+    ``ww, xx, yy, zz`` that is not smaller than the ones after it is taken (ties go to w, then
+    x, then y). The quaternion is then negated if ``w < 0``. Rotations by pi, where ``w`` is
+    zero, are handled: the signs of the imaginary parts come from the off-diagonal sums.
+
+    Everything is computed in the precision of the matrix. The divisor is at least 1/2, so
+    every component, whatever its size, is good to a few ulp of 1 for an exact rotation matrix
+    (the matrix elements enter linearly, their errors are not amplified).
     """
     xp = _namespace(matrix)
     m = _real(xp, matrix)
     if m.shape[-2:] != (3, 3):
         raise ValueError(f"expected 3x3 matrices, but got shape {tuple(m.shape)}")
-    one, zero, half = m.dtype.type(1), m.dtype.type(0), m.dtype.type(0.5)
+    t = m.dtype.type
+    one, two, four = t(1), t(2), t(4)
     m00, m11, m22 = m[..., 0, 0], m[..., 1, 1], m[..., 2, 2]
-    w = xp.sqrt(xp.maximum(zero, one + m22 + m11 + m00)) * half
-    z = xp.sqrt(xp.maximum(zero, one - m22 - m11 + m00)) * half
-    y = xp.sqrt(xp.maximum(zero, one - m22 + m11 - m00)) * half
-    x = xp.sqrt(xp.maximum(zero, one + m22 - m11 - m00)) * half
-    z = xp.copysign(z, m[..., 1, 2] - m[..., 2, 1])
-    y = xp.copysign(y, m[..., 2, 0] - m[..., 0, 2])
-    x = xp.copysign(x, m[..., 0, 1] - m[..., 1, 0])
-    return xp.stack((z, y, x, w), axis=-1)
+    m01, m10 = m[..., 0, 1], m[..., 1, 0]
+    m02, m20 = m[..., 0, 2], m[..., 2, 0]
+    m12, m21 = m[..., 1, 2], m[..., 2, 1]
+    ww = one + m22 + m11 + m00
+    xx = one + m22 - m11 - m00
+    yy = one - m22 + m11 - m00
+    zz = one - m22 - m11 + m00
+    # noa's if / else if chain, as masks. Any NaN makes every comparison false: the last branch.
+    is_w = (ww >= xx) & (ww >= yy) & (ww >= zz)
+    is_x = ~is_w & (xx >= yy) & (xx >= zz)
+    is_y = ~is_w & ~is_x & (yy >= zz)
+
+    def select(if_w, if_x, if_y, if_z):
+        return xp.where(is_w, if_w, xp.where(is_x, if_x, xp.where(is_y, if_y, if_z)))
+
+    largest = xp.sqrt(select(ww, xx, yy, zz)) / two  # the component of the branch taken
+    s = one / (four * largest)
+    w = select(largest, (m01 - m10) * s, (m20 - m02) * s, (m12 - m21) * s)
+    x = select((m01 - m10) * s, largest, (m21 + m12) * s, (m20 + m02) * s)
+    y = select((m20 - m02) * s, (m21 + m12) * s, largest, (m10 + m01) * s)
+    z = select((m12 - m21) * s, (m20 + m02) * s, (m10 + m01) * s, largest)
+    q = xp.stack((z, y, x, w), axis=-1)
+    # q and -q are the same rotation; keep w >= 0.
+    return xp.where(q[..., 3:] < 0, -q, q)
 
 
 def quaternion2matrix(quaternion):

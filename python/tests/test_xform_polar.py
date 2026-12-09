@@ -461,3 +461,47 @@ def test_core_helpers_differ_from_the_transform_ranges(xp):
     # With the end point requested, the transform uses the helpers' rule.
     closed = to_np(npolar.cartesian2polar(xp.asarray(image), (8, 16), (32, 32), rho_range=(0, 15, True)))
     assert closed[0, 10] == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_cartesian2polar_coordinates_known_answers(xp, dtype):
+    """noa's six-argument cartesian2polar (coordinate by value), from closed-form answers.
+
+    Grid: 9 angles over [0, 2 pi] (step pi / 4) and 9 radii over [0, 8] (step 1), both ends included.
+    """
+    centre, shape, radius_range, angle_range = (20.0, 30.0), (9, 9), (0.0, 8.0), (0.0, TWO_PI)
+    r = math.sqrt(0.5)
+    yx = np.array([
+        [20.0, 35.0],  # +x, radius 5: phi = 0
+        [23.0, 30.0],  # +y, radius 3: phi = pi / 2, index 2
+        [20.0, 23.0],  # -x, radius 7: phi = pi, index 4
+        [15.0, 30.0],  # -y, radius 5: atan2 = -pi / 2, moved to 3 pi / 2, index 6
+        [20.0 - 4 * r, 30.0 + 4 * r],  # radius 4, atan2 = -pi / 4, moved to 7 pi / 4, index 7
+        [20.0 + 2 * r, 30.0 - 2 * r],  # radius 2, phi = 3 pi / 4, index 3
+    ], dtype=dtype)
+    expected = np.array([[0.0, 5.0], [2.0, 3.0], [4.0, 7.0], [6.0, 5.0], [7.0, 4.0], [3.0, 2.0]])
+    points = xp.asarray(yx)
+    got = npolar.cartesian2polar_coordinates(points, centre, shape, radius_range, angle_range, False)
+    assert type(got) is xp.ndarray and got.shape == (6, 2) and got.dtype == dtype
+    # Coordinates of order 30 and indices of order 8: a few ulp of 30 through atan2 and sqrt.
+    tolerance = 1e-13 if dtype == np.float64 else 2e-5
+    np.testing.assert_allclose(to_np(got), expected, rtol=0, atol=tolerance)
+    # The coordinates are taken by value: the input is not modified.
+    np.testing.assert_array_equal(to_np(points), yx)
+    # Log-polar: index = log(rho + 1 - start) / (log(end - start) / (size - 1)); 8^(i / 8) - 1 at i = 4, 8.
+    log_yx = xp.asarray(np.array([[20.0, 30.0 + math.sqrt(8.0) - 1], [20.0 + 7.0, 30.0]], dtype=dtype))
+    log_got = npolar.cartesian2polar_coordinates(log_yx, centre, shape, radius_range, angle_range, True)
+    np.testing.assert_allclose(to_np(log_got), [[0.0, 4.0], [2.0, 8.0]], rtol=0, atol=tolerance)
+    # One point, given as a list, and a batch of shape (2, 3).
+    np.testing.assert_allclose(
+        npolar.cartesian2polar_coordinates([15.0, 30.0], centre, shape, radius_range, angle_range, False),
+        [6.0, 5.0], rtol=0, atol=1e-13)
+    batched = npolar.cartesian2polar_coordinates(points.reshape(2, 3, 2), centre, shape, radius_range, angle_range,
+                                                 False)
+    assert batched.shape == (2, 3, 2)
+    np.testing.assert_array_equal(to_np(batched).reshape(6, 2), to_np(got))
+    # Controls: the centre read as (x, y), or left out, gives other coordinates.
+    swapped = npolar.cartesian2polar_coordinates(points, centre[::-1], shape, radius_range, angle_range, False)
+    assert abs(to_np(swapped) - expected).max() > 1
+    no_centre = npolar.cartesian2polar_coordinates(points, (0.0, 0.0), shape, radius_range, angle_range, False)
+    assert abs(to_np(no_centre) - expected).max() > 1
