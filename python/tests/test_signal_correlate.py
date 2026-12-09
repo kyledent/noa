@@ -350,35 +350,111 @@ def test_peaks_of_a_batch_are_the_peaks_of_each_map(xp, rng, map_layout):
         np.testing.assert_allclose(float(to_np(value)), quadratic_peak_value(vertices[b], [0.5, 0.8]), atol=1e-11)
 
 
+# Exact parabolas whose windows of radius 4 stay inside the map along every axis.
+WIDE_QUADRATIC_CASES = [
+    ((33,), [16.3], [0.5]), ((32,), [11.6], [0.7]),
+    ((16, 18), [8.3, 7.6], [0.5, 0.8]), ((16, 18), [6.2, 11.4], [0.5, 0.8]),
+    ((12, 13, 14), [6.3, 5.6, 7.2], [0.5, 0.8, 1.1]),
+]
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("map_layout", ["f", "fc"])
-def test_radii_above_one_reproduce_noa(xp, map_layout):
-    """noa uses the least-squares vertex only when the fitted curvature is below 1e-6 in magnitude."""
-    # An ordinary peak: the integer position and the highest sample are returned.
-    ranked, vertex, curvature = (12, 15), [6.2, 6.6], [0.5, 0.8]
-    centred = quadratic_map(ranked, vertex, curvature)
-    for radius in (2, 3, 4):
-        coordinate, value = cc.cross_correlation_peak(
-            map_layout, xp.asarray(as_layout(centred, 2, map_layout)), registration_radius=radius
-        )
-        np.testing.assert_array_equal(to_np(coordinate), np.rint(vertex))
-        np.testing.assert_allclose(float(to_np(value)), centred.max(), rtol=1e-15)
-    # A nearly flat peak: the vertex of the fitted parabola, which is exact for a quadratic map.
+@pytest.mark.parametrize("radius", [2, 3, 4])
+@pytest.mark.parametrize("ranked,vertex,curvature", WIDE_QUADRATIC_CASES)
+def test_radii_above_one_recover_the_vertex_of_a_parabola(xp, ranked, vertex, curvature, radius, map_layout, dtype):
+    """The least-squares parabola through 2 * radius + 1 samples of an exact parabola is that parabola."""
+    rank = len(ranked)
+    xmap = xp.asarray(as_layout(quadratic_map(ranked, vertex, curvature), rank, map_layout).astype(dtype))
+    coordinate, value = cc.cross_correlation_peak(map_layout, xmap, registration_radius=radius)
+    assert coordinate.shape == (rank,) and coordinate.dtype == np.float64
+    assert value.shape == () and value.dtype == dtype
+    # Double: a 5 to 9 point fit solved in closed form, rounding only. Single: the samples, near 10,
+    # carry 5e-7 each, which moves the vertex of a parabola of curvature 0.5 to 1.1 by about 1e-6.
+    atol = 1e-9 if dtype is np.float64 else 1e-4
+    np.testing.assert_allclose(to_np(coordinate), vertex, atol=atol, rtol=0)
+    np.testing.assert_allclose(float(to_np(value)), quadratic_peak_value(vertex, curvature), atol=atol * 10, rtol=0)
+    # Control: the check can fail. Without registration the integer peak is returned, 0.2 to 0.4 away.
+    integer, _ = cc.cross_correlation_peak(map_layout, xmap, registration_radius=0)
+    np.testing.assert_array_equal(to_np(integer), np.rint(vertex))
+    assert np.abs(to_np(integer) - np.asarray(vertex)).min() > 0.15
+    # One radius per axis: the last axis is left at its integer position.
+    if rank > 1:
+        mixed, _ = cc.cross_correlation_peak(map_layout, xmap, registration_radius=[radius] * (rank - 1) + [0])
+        np.testing.assert_allclose(to_np(mixed)[:-1], vertex[:-1], atol=atol, rtol=0)
+        assert float(to_np(mixed)[-1]) == np.rint(vertex[-1])
+
+
+def test_noa_parabolic_registration_with_radius_2(xp):
+    """"signal::cross_correlation_peak, parabolic registration with radius 2": within 1e-6, as noa asks."""
+    y0, x0 = 16.3, 15.6
+    y, x = np.meshgrid(np.arange(32, dtype=np.float64), np.arange(32, dtype=np.float64), indexing="ij")
+    xmap = xp.asarray(100 - (y - y0) * (y - y0) - (x - x0) * (x - x0))
+    coordinate, _ = cc.cross_correlation_peak_2d("fc", xmap, registration_radius=[2, 2])
+    assert abs(float(to_np(coordinate)[0]) - y0) < 1e-6
+    assert abs(float(to_np(coordinate)[1]) - x0) < 1e-6
+    # Control: the integer peak (16, 16), which is what an unused fit returns, fails this check.
+    integer, _ = cc.cross_correlation_peak_2d("fc", xmap, registration_radius=[0, 0])
+    np.testing.assert_array_equal(to_np(integer), [16.0, 16.0])
+
+
+@pytest.mark.parametrize("map_layout", ["f", "fc"])
+def test_radii_above_one_keep_the_integer_peak_of_a_flat_window(xp, map_layout):
+    """The vertex is not used when the fitted curvature is below 1e-6 in magnitude."""
+    ranked, vertex = (12, 15), [6.2, 6.6]
     flat = quadratic_map(ranked, vertex, [1e-7, 2e-7], top=0.0)
-    for radius in (2, 4):
+    for radius in (2, 3, 4):
         coordinate, value = cc.cross_correlation_peak(
             map_layout, xp.asarray(as_layout(flat, 2, map_layout)), registration_radius=radius
         )
-        # Values of order 1e-6 or less and a well-conditioned 5 to 9 point fit: rounding only.
-        np.testing.assert_allclose(to_np(coordinate), vertex, atol=1e-6, rtol=0)
-        np.testing.assert_allclose(float(to_np(value)), quadratic_peak_value(vertex, [1e-7, 2e-7], top=0.0), rtol=1e-6)
-    # A constant map: the curvature is zero and the vertex is 0 / 0.
+        np.testing.assert_array_equal(to_np(coordinate), [6.0, 7.0])
+        np.testing.assert_allclose(float(to_np(value)), flat.max(), rtol=1e-15)  # (v + v) / 2
+    # A constant map: the curvature is zero, and the coordinate is the integer peak, not 0 / 0.
     constant = xp.asarray(np.full(ranked, 3.0))
-    coordinate, _ = cc.cross_correlation_peak(map_layout, constant, registration_radius=2, maximum_lag=0)
-    assert not np.isfinite(to_np(coordinate)).any()
-    # With a radius of 1 a flat window is detected and the integer peak is returned.
-    coordinate, value = cc.cross_correlation_peak(map_layout, constant, registration_radius=1, maximum_lag=0)
-    np.testing.assert_array_equal(to_np(coordinate), [6.0, 7.0])
-    assert float(to_np(value)) == 3.0
+    for radius in (1, 2, 4):
+        coordinate, value = cc.cross_correlation_peak(map_layout, constant, registration_radius=radius, maximum_lag=0)
+        np.testing.assert_array_equal(to_np(coordinate), [6.0, 7.0])
+        assert float(to_np(value)) == 3.0
+    # Control: the same peak with curvatures above the threshold is registered.
+    curved = quadratic_map(ranked, vertex, [1e-3, 2e-3], top=0.0)
+    coordinate, _ = cc.cross_correlation_peak(
+        map_layout, xp.asarray(as_layout(curved, 2, map_layout)), registration_radius=2
+    )
+    np.testing.assert_allclose(to_np(coordinate), vertex, atol=1e-9, rtol=0)
+
+
+@pytest.mark.parametrize("map_layout", ["f", "fc"])
+def test_larger_radii_locate_a_noisy_peak_better_than_radius_one(xp, rng, map_layout):
+    """Independent noise of standard deviation s on a parabola of curvature a, whose vertex is d away
+    from the highest sample. To first order the fitted vertex has the variance
+    ``s^2 / (4 a^2) * (1 / S + 4 d^2 / Q)``, with ``S = sum i^2`` and ``Q = sum (i^2 - mean(i^2))^2``
+    over the window ``i = -r..r``: the slope term and the curvature term of a least-squares parabola."""
+    n, batches, vertex, a, sigma = 33, 512, 16.3, 0.05, 0.002
+    d = 0.3
+    clean = 10.0 - a * (np.arange(n, dtype=np.float64) - vertex) ** 2
+    maps = clean + sigma * rng.normal(size=(batches, n))
+    xmaps = xp.asarray(as_layout(maps, 1, map_layout))
+    rms = {}
+    for radius in (0, 1, 2, 3, 4):
+        coordinates, _ = cc.cross_correlation_peaks_1d(map_layout, xmaps, registration_radius=radius)
+        assert coordinates.shape == (batches, 1)
+        rms[radius] = float(np.sqrt(np.mean((to_np(coordinates)[:, 0] - vertex) ** 2)))
+    # Adjacent samples differ by 0.02 near the vertex, ten times the noise: the integer peak is always 16.
+    np.testing.assert_allclose(rms[0], d, atol=1e-12)
+    # Predicted: 0.0204, 0.0071, 0.0040 and 0.0027 pixels. 512 maps give each to about 3 %, and the
+    # first-order formula is good to a few per cent at this noise level: 20 % covers both.
+    for radius in (1, 2, 3, 4):
+        lags = np.arange(-radius, radius + 1, dtype=np.float64) ** 2
+        s_term, q_term = lags.sum(), ((lags - lags.mean()) ** 2).sum()
+        predicted = sigma / (2 * a) * math.sqrt(1 / s_term + 4 * d * d / q_term)
+        np.testing.assert_allclose(rms[radius], predicted, rtol=0.2, err_msg=str(radius))
+    assert rms[4] < rms[3] < rms[2] < rms[1]
+    assert rms[2] < 0.6 * rms[1] and rms[3] < 0.4 * rms[1]
+    # Control: on the clean parabola every radius is exact, so the errors above are the noise.
+    clean_map = xp.asarray(as_layout(clean, 1, map_layout))
+    for radius in (1, 2, 3, 4):
+        coordinate, _ = cc.cross_correlation_peak_1d(map_layout, clean_map, registration_radius=radius)
+        np.testing.assert_allclose(to_np(coordinate), [vertex], atol=1e-9, rtol=0)
 
 
 def lag_map(rng, ranked=(16, 18)):
@@ -455,24 +531,125 @@ def test_values_outside_the_ellipse_count_as_zero_as_in_noa(xp, rng, map_layout)
 
 @pytest.mark.parametrize("map_layout", ["f", "fc"])
 @pytest.mark.parametrize("ranked,where", [((8, 9), (0, 4)), ((8, 9), (7, 4)), ((8, 9), (3, 0)), ((8, 9), (3, 8))])
-def test_a_registration_window_leaving_the_map_is_refused(xp, map_layout, ranked, where):
-    """The window does not wrap around the lowest and highest lags; noa reads unset memory there."""
+def test_a_delta_at_the_lowest_or_highest_lag_keeps_its_integer_position(xp, map_layout, ranked, where):
+    """The window does not wrap around the lowest and highest lags: no fit along that axis."""
     centred = np.zeros(ranked)
     centred[where] = 1.0
+    # A second, lower spike where a window that wrapped around would read it.
+    edge_axis = 0 if where[0] in (0, ranked[0] - 1) else 1
+    opposite = list(where)
+    opposite[edge_axis] = ranked[edge_axis] - 1 - where[edge_axis]
+    centred[tuple(opposite)] = 0.5
     xmap = xp.asarray(as_layout(centred, 2, map_layout))
-    with pytest.raises(NotImplementedError, match="undefined"):
-        cc.cross_correlation_peak(map_layout, xmap)
-    with pytest.raises(NotImplementedError, match="undefined"):
-        cc.cross_correlation_peaks(map_layout, xp.stack([xmap, xmap]), rank=2, registration_radius=2)
+    # Radius 1. Edge axis: the integer peak and the map value, 1. Other axis: the parabola through
+    # (0, 1, 0), whose vertex is at the peak with a height of 1.
+    coordinate, value = cc.cross_correlation_peak(map_layout, xmap)
+    np.testing.assert_array_equal(to_np(coordinate), where)
+    assert float(to_np(value)) == 1.0
+    # Radius 2. Other axis: the least-squares parabola through (0, 0, 1, 0, 0) is
+    # 17/35 - u^2 / 7 about the peak (normal equations: 5 c + 10 a = 1, 10 c + 34 a = 0).
+    coordinates, values = cc.cross_correlation_peaks(map_layout, xp.stack([xmap, xmap]), rank=2, registration_radius=2)
+    np.testing.assert_allclose(to_np(coordinates), [where, where], atol=1e-12, rtol=0)
+    np.testing.assert_allclose(to_np(values), [(1 + 17 / 35) / 2] * 2, atol=1e-12, rtol=0)
+    # Control: with the peak away from the edge the same radius gives 17/35 along both axes.
+    inside = np.zeros(ranked)
+    inside[3, 4] = 1.0
+    _, value = cc.cross_correlation_peak(map_layout, xp.asarray(as_layout(inside, 2, map_layout)), registration_radius=2)
+    np.testing.assert_allclose(float(to_np(value)), 17 / 35, atol=1e-12, rtol=0)
+    # No registration, and registration along the other axis only, are unchanged.
     coordinate, value = cc.cross_correlation_peak(map_layout, xmap, registration_radius=0)
     np.testing.assert_array_equal(to_np(coordinate), where)
     assert float(to_np(value)) == 1.0
-    # Registration along the other axis only is fine: its window is inside.
-    edge_axis = 0 if where[0] in (0, ranked[0] - 1) else 1
     radii = [1, 1]
     radii[edge_axis] = 0
     coordinate, _ = cc.cross_correlation_peak(map_layout, xmap, registration_radius=radii)
     np.testing.assert_array_equal(to_np(coordinate), where)
+
+
+def edge_expectation(ranked, vertex, curvature, radii, top=10.0):
+    """Closed form for a quadratic map: per axis, the vertex and its height if the window of that axis
+    is inside the map, else the integer peak and the map value there. Also says which axes are outside."""
+    peak = [int(min(max(np.rint(v), 0), n - 1)) for v, n in zip(vertex, ranked)]
+    miss = [a * (p - v) ** 2 for p, v, a in zip(peak, vertex, curvature)]
+    sample = top - sum(miss)  # the map value at the integer peak
+    coordinate, heights, outside = [], [], []
+    for p, v, m, n, r in zip(peak, vertex, miss, ranked, radii):
+        is_outside = r > 0 and (p - r < 0 or p + r > n - 1)
+        fitted = r > 0 and not is_outside
+        coordinate.append(v if fitted else float(p))
+        heights.append(sample + m if fitted else sample)
+        outside.append(is_outside)
+    return np.asarray(coordinate), float(np.mean(heights)), outside
+
+
+# (ranked, vertex, curvature, smallest radius at which a window leaves the map). Index 0 is the lowest
+# lag and index n - 1 the highest, for odd and even sizes; in the f layout these two are adjacent in memory.
+EDGE_CASES = [
+    ((16,), [0.3], [0.5], 1), ((15,), [13.8], [0.5], 1), ((16,), [2.4], [0.5], 3),
+    ((12, 15), [0.3, 6.6], [0.5, 0.8], 1), ((12, 15), [10.8, 6.6], [0.5, 0.8], 1),
+    ((12, 15), [5.7, 0.2], [0.5, 0.8], 1), ((12, 15), [6.2, 13.6], [0.5, 0.8], 1),
+    ((12, 15), [0.3, 13.6], [0.5, 0.8], 1), ((12, 15), [1.3, 6.6], [0.5, 0.8], 2),
+    ((12, 15), [10.2, 13.3], [0.5, 0.8], 2),
+    ((9, 10, 12), [0.4, 5.3, 5.7], [0.5, 0.8, 1.1], 1), ((9, 10, 12), [7.7, 5.3, 5.7], [0.5, 0.8, 1.1], 1),
+    ((9, 10, 12), [4.4, 0.3, 5.7], [0.5, 0.8, 1.1], 1), ((9, 10, 12), [4.4, 5.3, 10.6], [0.5, 0.8, 1.1], 1),
+    ((9, 10, 12), [0.4, 8.8, 5.7], [0.5, 0.8, 1.1], 1), ((9, 10, 12), [4.4, 5.3, 1.3], [0.5, 0.8, 1.1], 2),
+]
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("map_layout", ["f", "fc"])
+@pytest.mark.parametrize("radius", [1, 2, 4])
+@pytest.mark.parametrize("ranked,vertex,curvature,first_radius", EDGE_CASES)
+def test_a_window_leaving_the_map_keeps_the_integer_peak_along_that_axis(
+    xp, ranked, vertex, curvature, first_radius, radius, map_layout, dtype
+):
+    """Per axis: the other axes of the same peak are still registered."""
+    rank = len(ranked)
+    radii = [radius] * rank
+    expected, expected_value, outside = edge_expectation(ranked, vertex, curvature, radii)
+    assert any(outside) == (radius >= first_radius)  # the case is what its label says
+    xmap = xp.asarray(as_layout(quadratic_map(ranked, vertex, curvature), rank, map_layout).astype(dtype))
+    coordinate, value = cc.cross_correlation_peak(map_layout, xmap, registration_radius=radius)
+    assert coordinate.dtype == np.float64 and value.dtype == dtype
+    atol = 1e-9 if dtype is np.float64 else 1e-4  # as for the parabolas above
+    got = to_np(coordinate)
+    np.testing.assert_allclose(got, expected, atol=atol, rtol=0)
+    np.testing.assert_allclose(float(to_np(value)), expected_value, atol=atol * 10, rtol=0)
+    for axis, is_outside in enumerate(outside):
+        if is_outside:
+            assert got[axis] == np.rint(got[axis])  # exactly the integer peak
+            assert abs(got[axis] - vertex[axis]) > 0.15  # control: not the vertex
+        else:
+            assert abs(got[axis] - np.rint(got[axis])) > 0.15  # registered
+    # A radius per axis: no registration along the axes that leave the map is the same coordinate.
+    mixed = [0 if is_outside else radius for is_outside in outside]
+    coordinate, _ = cc.cross_correlation_peak(map_layout, xmap, registration_radius=mixed)
+    np.testing.assert_array_equal(to_np(coordinate), got)
+
+
+@pytest.mark.parametrize("map_layout", ["f", "fc"])
+@pytest.mark.parametrize("radius", [1, 2])
+@pytest.mark.parametrize("ranked,curvature,vertices", [
+    ((12, 15), [0.5, 0.8], [[0.3, 6.6], [6.2, 6.6], [5.7, 13.6], [10.8, 0.2], [4.25, 9.4]]),
+    ((9, 10, 12), [0.5, 0.8, 1.1], [[4.4, 5.3, 5.7], [0.4, 5.3, 5.7], [4.4, 8.8, 5.7], [4.4, 5.3, 10.6]]),
+])
+def test_edge_peaks_in_a_batch_do_not_affect_the_other_maps(xp, ranked, curvature, vertices, radius, map_layout):
+    """Some maps of the batch have their peak at an edge and others do not: each is treated on its own."""
+    rank = len(ranked)
+    maps = np.stack([quadratic_map(ranked, v, curvature) for v in vertices])
+    xmaps = xp.asarray(as_layout(maps, rank, map_layout))
+    coordinates, values = cc.cross_correlation_peaks(map_layout, xmaps, rank=rank, registration_radius=radius)
+    assert coordinates.shape == (len(vertices), rank) and values.shape == (len(vertices),)
+    n_outside = []
+    for b, vertex in enumerate(vertices):
+        expected, expected_value, outside = edge_expectation(ranked, vertex, curvature, [radius] * rank)
+        n_outside.append(sum(outside))
+        np.testing.assert_allclose(to_np(coordinates)[b], expected, atol=1e-9, rtol=0)
+        np.testing.assert_allclose(float(to_np(values)[b]), expected_value, atol=1e-8, rtol=0)
+        coordinate, value = cc.cross_correlation_peak(map_layout, xmaps[b], registration_radius=radius)
+        np.testing.assert_array_equal(to_np(coordinate), to_np(coordinates)[b])
+        assert float(to_np(value)) == float(to_np(values)[b])
+    assert 0 in n_outside and max(n_outside) >= 1  # both kinds are in the batch
 
 
 # ---------------------------------------------------------------------------------------------

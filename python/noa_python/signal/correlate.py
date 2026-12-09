@@ -347,13 +347,14 @@ def _register(xp, maps, shape_r, centered: bool, radii, indices, values):
 
     peak_value = xp.zeros((nb,), dtype=np.float64)
     coordinates = xp.empty((nb, rank), dtype=np.float64)
-    outside = xp.zeros((nb,), dtype=bool)
 
     for axis, (n, radius) in enumerate(zip(shape_r, radii)):
         index = indices[axis]
         # The window is in lags, so in a non-centred map it may span two quadrants. It does not
-        # wrap around the lowest and highest lags.
+        # wrap around the lowest and highest lags: where it would leave the map, nothing is
+        # fitted along this axis and the integer peak is kept (per batch, per axis).
         frequency = index2frequency(index, n, centered=centered)
+        outside = xp.zeros((nb,), dtype=bool)
         window = []
         for i in range(-radius, radius + 1):
             if i == 0:
@@ -376,11 +377,11 @@ def _register(xp, maps, shape_r, centered: bool, radii, indices, values):
             safe_a = xp.where(is_flat, xp.ones_like(a), a)
             x = xp.where(is_flat, xp.zeros_like(a), -b / (2 * safe_a))
             y = xp.where(is_flat, y1, y1 + b * b / (8 * safe_a))
-            coordinates[:, axis] = centered_index.astype(np.float64) + x.astype(np.float64)
-            peak_value += y.astype(np.float64)
+            coordinate = centered_index.astype(np.float64) + x.astype(np.float64)
+            height = y.astype(np.float64)
         elif radius == 0:
-            coordinates[:, axis] = centered_index.astype(np.float64)
-            peak_value += values.astype(np.float64)
+            coordinate = centered_index.astype(np.float64)
+            height = values.astype(np.float64)
         else:
             # lstsq_fit_quadratic over the 2 * radius + 1 samples, in double precision.
             sy = xp.zeros((nb,), dtype=np.float64)
@@ -409,27 +410,24 @@ def _register(xp, maps, shape_r, centered: bool, radii, indices, values):
             curve_c = (
                 sx4 * (sx2 * sy - sx1 * syx) - sx3 * (sx3 * sy - sx1 * syx2) + sx2 * (sx3 * syx - sx2 * syx2)
             ) / det
-            # As in noa (Correlate.hpp, the branch for radii above 1): the vertex is used when
-            # |a| < 1e-6, i.e. when the window is nearly flat, and the integer peak otherwise.
-            # This looks inverted, and is reproduced; a == 0 gives a non-finite coordinate.
-            use_vertex = xp.abs(curve_a) < 1e-6
-            with np.errstate(divide="ignore", invalid="ignore"):
-                x = -curve_b / (2 * curve_a)
-                y = curve_a * x * x + curve_b * x + curve_c
-            coordinates[:, axis] = xp.where(
+            # As in noa: the vertex is used when |a| >= 1e-6. The vertex of a (nearly) flat
+            # parabola is meaningless, so the integer peak and its sample are kept there.
+            use_vertex = xp.abs(curve_a) >= 1e-6
+            safe_a = xp.where(use_vertex, curve_a, xp.ones_like(curve_a))
+            x = -curve_b / (2 * safe_a)
+            y = curve_a * x * x + curve_b * x + curve_c
+            coordinate = xp.where(
                 use_vertex,
                 (centered_index - radius).astype(np.float64) + x,
                 centered_index.astype(np.float64),
             )
-            peak_value += xp.where(use_vertex, y, window[radius].astype(np.float64))
+            height = xp.where(use_vertex, y, window[radius].astype(np.float64))
 
-    if any(r > 0 for r in radii) and bool(xp.any(outside)):
-        # noa reads samples of the window that it never wrote (Correlate.hpp, the loop filling
-        # peak_window): the result there is undefined, so there is nothing to reproduce.
-        raise NotImplementedError(
-            "a peak is closer to the lowest or highest lag than the registration radius: noa's result is "
-            "undefined there. Use registration_radius=0 along that axis, or restrict the search with maximum_lag"
-        )
+        # Part of the window is outside the map: the integer peak and the value of the map there.
+        # (The samples read above for such a window are placeholders and are discarded here.)
+        coordinates[:, axis] = xp.where(outside, centered_index.astype(np.float64), coordinate)
+        peak_value += xp.where(outside, values.astype(np.float64), height)
+
     peak_value /= float(rank)  # the average of the per-axis values
     return coordinates, peak_value.astype(maps.dtype)
 
@@ -456,9 +454,10 @@ def cross_correlation_peaks(
         Radius of the registration window, one integer or one per axis in ``(z, y, x)`` order,
         from 0 to 4. A 1-D parabola is fitted along each axis through the peak: with 1 (the
         default) through the three samples around it, in the precision of the map; with 0
-        nothing is fitted. For 2 to 4, noa's behaviour is reproduced: a least-squares parabola
-        is fitted in double precision, but its vertex is used only when the fitted curvature is
-        below 1e-6 in magnitude, and the integer peak is returned otherwise.
+        nothing is fitted. For 2 to 4, a least-squares parabola is fitted in double precision
+        through the ``2 * radius + 1`` samples and its vertex is used, unless the fitted
+        curvature is below 1e-6 in magnitude (a nearly flat window), where the integer peak is
+        returned.
     maximum_lag:
         Largest lag allowed, one number or one per axis. Negative (the default): ignored along
         that axis. If any is not negative, the search is limited to the sub-region of the
@@ -480,7 +479,9 @@ def cross_correlation_peaks(
       inside the ellipse is negative, a position outside it (within the bounding box of the
       ellipse) is returned.
     - The registration window does not wrap around the lowest and highest lags. Where it would
-      leave the map noa's result is undefined, and ``NotImplementedError`` is raised.
+      leave the map along an axis, nothing is fitted along that axis, as in noa: the coordinate
+      is the integer peak and the map value at the peak enters the average. The other axes of
+      the same peak are still registered.
     """
     layout = Layout.parse(layout)
     if layout not in (Layout.F2F, Layout.FC2FC):

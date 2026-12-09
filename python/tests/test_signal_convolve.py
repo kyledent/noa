@@ -280,6 +280,8 @@ def call_separable(xp, x, filters, rank, border):
 SEPARABLE_CASES = [
     ((9,), 1, (5,)), ((2, 8), 1, (3,)), ((3,), 1, (7,)),
     ((5, 6), 2, (0, 5)), ((2, 5, 6), 2, (0, 3)),
+    ((5, 6), 2, (3, 5)), ((6, 5), 2, (5, 3)), ((5, 6), 2, (7, 0)), ((2, 5, 6), 2, (3, 3)), ((2, 3, 4, 5), 2, (5, 0)),
+    ((1, 6), 2, (3, 5)), ((5, 1), 2, (3, 5)), ((3, 2), 2, (9, 7)),
     ((4, 5, 6), 3, (3, 5, 7)), ((4, 5, 6), 3, (5, 3, 0)), ((4, 5, 6), 3, (0, 3, 5)), ((4, 5, 6), 3, (3, 0, 5)),
     ((4, 5, 6), 3, (7, 0, 0)), ((4, 5, 6), 3, (0, 9, 0)), ((4, 5, 6), 3, (0, 0, 3)),
     ((2, 3, 4, 5), 3, (3, 3, 3)), ((1, 5, 6), 3, (0, 5, 3)), ((1, 5, 6), 3, (3, 5, 3)), ((2, 1, 4, 1, 5), 3, (3, 3, 5)),
@@ -383,18 +385,62 @@ def test_separable_integers(xp, rng):
     np.testing.assert_array_equal(to_np(got), ref_separable(x, filters, 3, "reflect", np.int64))
 
 
+@pytest.mark.parametrize("border", ["zero", "reflect"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("shape", [(5, 6), (6, 5), (2, 5, 6), (1, 7), (7, 1), (2, 3, 4, 5)])
+def test_separable_rank_2_applies_the_height_filter(xp, rng, shape, dtype, border):
+    """Rank 2 convolves along the height, then the width: the loop reference, and exactly what rank 3
+    gives with a depth axis of size 1."""
+    x = rng.uniform(-1, 1, shape).astype(dtype)
+    fh = rng.uniform(-1, 1, 5).astype(dtype)
+    fw = rng.uniform(-1, 1, 3).astype(dtype)
+    X, FH, FW = xp.asarray(x), xp.asarray(fh), xp.asarray(fw)
+    deep = X.reshape(shape[:-2] + (1,) + shape[-2:])
+    cases = {"both": (fh, fw, FH, FW), "height": (fh, None, FH, None), "width": (None, fw, None, FW)}
+    got = {}
+    for name, (h, w, H, W) in cases.items():
+        got[name] = cv.convolve_separable(X, None, H, W, rank=2, border=border)
+        assert type(got[name]) is xp.ndarray and got[name].dtype == dtype and got[name].shape == shape
+        expected = ref_separable(x.astype(np.float64), [h, w], 2, border, np.float64)
+        np.testing.assert_allclose(to_np(got[name]), expected, rtol=0, atol=tolerance(dtype, 4 * 8), err_msg=name)
+        # Each pass rounds to the dtype of the input, so the loop with that rounding is the same array
+        # in double precision (same products, same order).
+        if dtype is np.float64:
+            np.testing.assert_array_equal(to_np(got[name]), ref_separable(x, [h, w], 2, border, np.float64))
+        # The rank-3 route, with and without a depth filter argument that is absent.
+        through_rank_3 = cv.convolve_separable(deep, None, H, W, rank=3, border=border)
+        np.testing.assert_array_equal(to_np(through_rank_3).reshape(shape), to_np(got[name]), err_msg=name)
+        np.testing.assert_array_equal(
+            to_np(cv.convolve_separable_2d(X, H, W, border=border)), to_np(got[name]), err_msg=name)
+    # A height-only filter is convolve() with a (K, 1) kernel.
+    column = cv.convolve(X, xp.asarray(fh.reshape(5, 1)), rank=2, border=border)
+    np.testing.assert_array_equal(to_np(got["height"]), to_np(column))
+    # Controls: the height filter matters (what dropping it gives is the width-only result), and the two
+    # filters are not interchangeable. Skipped where an axis of size 1 leaves a single term.
+    if min(shape[-2:]) > 1:
+        assert np.abs(to_np(got["both"]) - to_np(got["width"])).max() > 0.05
+        swapped = cv.convolve_separable(X, None, xp.asarray(np.pad(fw, 1)), xp.asarray(fh[1:4]), rank=2, border=border)
+        assert np.abs(to_np(got["both"]) - to_np(swapped)).max() > 0.05
+
+
+def test_separable_rank_2_is_the_outer_product_kernel(xp, rng):
+    x = rng.standard_normal((2, 7, 8))
+    fh, fw = rng.standard_normal(5), rng.standard_normal(7)
+    fhb = rng.standard_normal((2, 3))  # one height filter per batch
+    for border in ("zero", "reflect"):
+        got = cv.convolve_separable_2d(xp.asarray(x), xp.asarray(fh), xp.asarray(fw), border=border)
+        full = cv.convolve_2d(xp.asarray(x), xp.asarray(fh[:, None] * fw[None, :]), border=border)
+        # Double precision; 35 terms of order 1 summed in another order.
+        np.testing.assert_allclose(to_np(got), to_np(full), rtol=0, atol=1e-12)
+        got = to_np(cv.convolve_separable_2d(xp.asarray(x), xp.asarray(fhb), xp.asarray(fw), border=border))
+        for b in range(2):
+            one = ref_separable(x[b], [fhb[b], fw], 2, border, np.float64)
+            np.testing.assert_array_equal(got[b], one)
+
+
 def test_separable_cases_noa_does_not_compute(xp, rng):
     x = xp.asarray(rng.uniform(-1, 1, (5, 6)).astype(np.float32))
     f = xp.asarray(rng.uniform(-1, 1, 3).astype(np.float32))
-    # noa drops the height filter at rank 2 (it would convolve along the width only).
-    with pytest.raises(NotImplementedError, match="height"):
-        cv.convolve_separable_2d(x, f, f)
-    with pytest.raises(NotImplementedError, match="height"):
-        cv.convolve_separable(x, None, f, None, rank=2)
-    # The same thing at rank 3 with a depth axis of size 1 is computed.
-    got = cv.convolve_separable(x[None], None, f, f, rank=3)[0]
-    np.testing.assert_allclose(
-        to_np(got), ref_separable(to_np(x), [to_np(f), to_np(f)], 2, "zero", np.float64), rtol=0, atol=1e-5)
     # No filter at all: noa writes nothing.
     for filters in ((None, None, None), (f, None, None)):  # a depth filter does not count at rank 2
         with pytest.raises(NotImplementedError, match="no filter"):

@@ -60,8 +60,7 @@ def _check_scalar_dtype(name: str, array) -> None:
 def _parse_border(border) -> Border:
     border = Border.parse(border)
     if border not in (Border.ZERO, Border.REFLECT):
-        # noa means to panic here, but with the default compile options it returns without
-        # writing the output (see the report of this port); neither is reproduced.
+        # noa panics here (an exception), with this message.
         raise NotImplementedError(
             f"The border mode should be {Border.ZERO!r} or {Border.REFLECT!r}, but got {border!r}"
         )
@@ -242,9 +241,8 @@ def convolve_separable(
         ``(B.., K)``. They may have different sizes and dtypes.
     rank:
         Number of trailing axes of the input that are not batch axes. The default is 3, as in
-        noa, and is not deduced from the shape. Note that noa's separable convolution at rank 2
-        does not apply the height filter: that case raises ``NotImplementedError`` here; give
-        the array a depth axis of size 1 and use rank 3.
+        noa, and is not deduced from the shape. At rank 2 the height and width filters are
+        applied, which gives exactly what rank 3 gives with a depth axis of size 1.
     border:
         ``Border.ZERO`` or ``Border.REFLECT``.
 
@@ -289,12 +287,6 @@ def convolve_separable(
     has_depth = not _is_absent(filter_depth) and rank > 2
     has_height = not _is_absent(filter_height) and rank > 1
     has_width = not _is_absent(filter_width)
-    if has_height and rank == 2:
-        # Convolve.hpp, launch_convolve_separable: "filter_height.n_elements() <= 0 or R <= 2"
-        # discards the height filter at rank 2 as well as at rank 1.
-        raise NotImplementedError(
-            "noa does not apply the height filter at rank 2; add a depth axis of size 1 and use rank 3"
-        )
     if not (has_depth or has_height or has_width):
         # noa launches nothing and leaves its output unwritten.
         raise NotImplementedError("no filter to apply: noa does not write its output in this case")
@@ -318,7 +310,7 @@ def convolve_separable_1d(input, filter_width, *, border: Border | str = Border.
 
 
 def convolve_separable_2d(input, filter_height, filter_width, *, border: Border | str = Border.ZERO):
-    """:func:`convolve_separable` at rank 2. See the note there about the height filter."""
+    """:func:`convolve_separable` over the last two axes: along the height, then along the width."""
     return convolve_separable(input, None, filter_height, filter_width, rank=2, border=border)
 
 
