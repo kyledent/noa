@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Test assets: https://github.com/thomasfrosio/noa-data, pinned so a run is reproducible.
+  NOA_DATA_REPOSITORY: https://github.com/thomasfrosio/noa-data.git
+  NOA_DATA_SHA: 43072f0bf49aeaa16827969b9e5ed7c5e737a57e
+
+jobs:
+  cpu:
+    name: CPU / ${{ matrix.cxx }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # gcc 13 and clang 16+ are the documented minima.
+          - { cc: gcc-13,   cxx: g++-13,     packages: "g++-13" }
+          - { cc: gcc-14,   cxx: g++-14,     packages: "g++-14" }
+          - { cc: clang-18, cxx: clang++-18, packages: "clang-18 libomp-18-dev" }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.packages }} libtiff-dev ninja-build
+          pip install "cmake>=3.30,<4"
+          cmake --version
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate test assets
+        run: |
+          git clone --filter=blob:none "$NOA_DATA_REPOSITORY" "$RUNNER_TEMP/noa-data"
+          git -C "$RUNNER_TEMP/noa-data" checkout --detach "$NOA_DATA_SHA"
+          cd "$RUNNER_TEMP/noa-data"
+          bash GenerateData.sh
+          echo "NOA_DATA_PATH=$RUNNER_TEMP/noa-data" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DNOA_ENABLE_CUDA=OFF \
+            -DNOA_BUILD_TESTS=ON \
+            -DNOA_BUILD_BENCHS=OFF
+
+      - name: Build
+        run: cmake --build build --parallel 4
+
+      - name: Test
+        run: |
+          exe=$(find build -type f -name noa_tests -perm -u+x | head -n1)
+          test -n "$exe"
+          "$exe" --reporter console --reporter "junit::out=noa_tests_${{ matrix.cc }}.xml"
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: noa_tests_${{ matrix.cc }}
+          path: noa_tests_${{ matrix.cc }}.xml
+          if-no-files-found: ignore
+
+  cuda:
+    # Hosted runners have no GPU: this job only checks that the CUDA backend and the tests compile.
+    name: CUDA ${{ matrix.cuda }} (compile only)
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:${{ matrix.cuda }}-devel-ubuntu24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda: ["12.8.1"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends g++-13 git libtiff-dev ninja-build python3-pip
+          pip install --break-system-packages "cmake>=3.30,<4"
+          cmake --version
+          nvcc --version
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc-13 \
+            -DCMAKE_CXX_COMPILER=g++-13 \
+            -DCMAKE_CUDA_HOST_COMPILER=g++-13 \
+            -DCMAKE_CUDA_ARCHITECTURES=89 \
+            -DNOA_ENABLE_CUDA=ON \
+            -DNOA_BUILD_TESTS=ON \
+            -DNOA_BUILD_BENCHS=OFF
+
+      - name: Build
+        # nvcc is memory hungry; keep the parallelism low (see docs/002_running_tests.md).
+        run: cmake --build build --parallel 2
