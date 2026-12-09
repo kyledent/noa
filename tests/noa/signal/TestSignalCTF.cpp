@@ -372,3 +372,20 @@ TEST_CASE("signal::ctf_anisotropic, default range, vs isotropic") {
         }
     }
 }
+
+TEST_CASE("signal::CTFIsotropic::set_cs updates the cached Cs term") {
+    // set_cs used to dereference a number (so it could not be instantiated) and did not refresh the cached
+    // Cs term, so the CTF would not have changed.
+    using CTF = noa::signal::CTFIsotropic<noa::f64>;
+    const auto parameters = CTF::Parameters{
+        .pixel_size = 1, .defocus = 2.5, .voltage = 300, .amplitude = 0.07,
+        .cs = 2.7, .phase_shift = 0, .bfactor = 0, .scale = 1,
+    };
+    auto changed = CTF(parameters);
+    changed.set_cs(1.0);
+    auto expected_parameters = parameters;
+    expected_parameters.cs = 1.0;
+    const auto expected = CTF(expected_parameters);
+    for (noa::f64 fftfreq: {0.1, 0.25, 0.4})
+        REQUIRE(std::abs(changed.value_at(fftfreq) - expected.value_at(fftfreq)) < 1e-12);
+}
