@@ -294,7 +294,7 @@ namespace noa::fft {
 
         if constexpr (RUNTIME_RANK) {
             Vec<isize, N> mask{};
-            for (usize i{}; i < N - rank; ++i)
+            for (usize i{}; i + rank < N; ++i) // not "i < N - rank": that wraps if rank > N
                 mask[i] = 1;
             check(input_shape.vec * mask == output_shape.vec * mask,
                   "The batch dimensions cannot be resized, but got rank={}, input_shape={}, output_shape={}",
