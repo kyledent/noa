@@ -72,6 +72,8 @@ namespace noa::signal::details {
         [[nodiscard]] auto window(f64 i, f64) const noexcept -> f64 {
             constexpr auto PI = Constant<f64>::PI;
             const auto norm = static_cast<f64>(n_elements() - 1);
+            if (norm == 0)
+                return 1; // a single-element window, as in NumPy and SciPy
             return 0.42 -
                    0.5 * cos(2 * PI * i / norm) +
                    0.08 * cos(4 * PI * i / norm);

@@ -66,3 +66,10 @@ TEST_CASE("core::signal:: windows") {
         REQUIRE(test::allclose_abs(window.data(), window_sinc_numpy.data() + 10, 11, 1e-8));
     }
 }
+
+TEST_CASE("signal::window_blackman of one element") {
+    // n_elements - 1 == 0 used to divide by zero (NaN). NumPy and SciPy return [1.].
+    noa::f64 value{-1};
+    noa::signal::window_blackman(&value, 1, {.normalize = false, .half_window = false});
+    REQUIRE(value == 1);
+}

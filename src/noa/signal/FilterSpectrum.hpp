@@ -256,7 +256,7 @@ namespace noa::signal {
         using input_t = Accessor<nt::const_value_type_t<Input>, N, index_t>;
         using output_t = Accessor<nt::value_type_t<Output>, N, index_t>;
         auto input_br = input.template span<nt::const_value_type_t<Input>, N, index_t>().accessor();
-        auto output_br = output.template span<nt::value_type_t<Input>, N, index_t>().accessor();
+        auto output_br = output.template span<nt::value_type_t<Output>, N, index_t>().accessor();
         auto shape_r = shape.template pop_front<B>().template as<index_t>();
 
         using op_t = details::FilterSpectrum<REMAP, index_t, coord_t, B, R, input_t, output_t, std::decay_t<Filter>>;
