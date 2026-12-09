@@ -1221,10 +1221,10 @@ namespace noa::xform::details {
             .enforce_restrict=true,
             .allow_empty=true,
         };
-        auto slice_accessor = nd::to_accessor<INPUT_CONFIG, Index>(slice);
-        auto slice_weight_accessor = nd::to_accessor<INPUT_CONFIG, Index>(slice_weight);
-        auto volume_accessor = nd::to_accessor<OUTPUT_CONFIG, Index>(volume);
-        auto volume_weight_accessor = nd::to_accessor<OUTPUT_CONFIG, Index>(volume_weight);
+        decltype(nd::to_accessor<INPUT_CONFIG, Index>(slice)) slice_accessor = nd::to_accessor<INPUT_CONFIG, Index>(slice);
+        decltype(nd::to_accessor<INPUT_CONFIG, Index>(slice_weight)) slice_weight_accessor = nd::to_accessor<INPUT_CONFIG, Index>(slice_weight);
+        decltype(nd::to_accessor<OUTPUT_CONFIG, Index>(volume)) volume_accessor = nd::to_accessor<OUTPUT_CONFIG, Index>(volume);
+        decltype(nd::to_accessor<OUTPUT_CONFIG, Index>(volume_weight)) volume_weight_accessor = nd::to_accessor<OUTPUT_CONFIG, Index>(volume_weight);
 
         constexpr usize B = N - 3; // b..dhw
         const auto s_input_slice_shape = slice_shape.filter(N - 2, N - 1).template as<Index>();
@@ -1277,8 +1277,8 @@ namespace noa::xform::details {
             .enforce_restrict = true,
             .allow_empty = true,
         };
-        auto volume_accessor = nd::to_accessor<CONFIG, Index>(volume);
-        auto volume_weight_accessor = nd::to_accessor<CONFIG, Index>(volume_weight);
+        decltype(nd::to_accessor<CONFIG, Index>(volume)) volume_accessor = nd::to_accessor<CONFIG, Index>(volume);
+        decltype(nd::to_accessor<CONFIG, Index>(volume_weight)) volume_weight_accessor = nd::to_accessor<CONFIG, Index>(volume_weight);
 
         constexpr usize B = N - 3; // b..dhw
         const auto n_slices = static_cast<Index>(slice_shape[N - 3]);
@@ -1360,8 +1360,8 @@ namespace noa::xform::details {
             .enforce_restrict = true,
             .allow_empty = true,
         };
-        auto slice_accessor = nd::to_accessor<CONFIG, Index>(slice);
-        auto slice_weight_accessor = nd::to_accessor<CONFIG, Index>(slice_weight);
+        decltype(nd::to_accessor<CONFIG, Index>(slice)) slice_accessor = nd::to_accessor<CONFIG, Index>(slice);
+        decltype(nd::to_accessor<CONFIG, Index>(slice_weight)) slice_weight_accessor = nd::to_accessor<CONFIG, Index>(slice_weight);
         decltype(xform_into_accessor(rotation)) rotation_accessor = xform_into_accessor(rotation);
 
         constexpr usize B = N - 3; // b..dhw
@@ -1459,8 +1459,8 @@ namespace noa::xform::details {
             .enforce_restrict = true,
             .allow_empty = true,
         };
-        auto output_slice_accessor = nd::to_accessor<CONFIG, Index>(output_slice);
-        auto output_weight_accessor = nd::to_accessor<CONFIG, Index>(output_weight);
+        decltype(nd::to_accessor<CONFIG, Index>(output_slice)) output_slice_accessor = nd::to_accessor<CONFIG, Index>(output_slice);
+        decltype(nd::to_accessor<CONFIG, Index>(output_weight)) output_weight_accessor = nd::to_accessor<CONFIG, Index>(output_weight);
         decltype(xform_into_accessor(input_rotation)) input_rotation_accessor = xform_into_accessor(input_rotation);
         decltype(xform_into_accessor(output_rotation)) output_rotation_accessor = xform_into_accessor(output_rotation);
 

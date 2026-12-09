@@ -231,8 +231,9 @@ namespace noa::xform::details {
         constexpr usize N = nt::array_size_v<Output>;
         constexpr usize B = N - R;
         using output_accessor_t = AccessorRestrict<nt::value_type_t<Output>, N, Index>;
-        auto output_span = output.span().template as_index<Index>();
-        auto output_accessor = output_accessor_t(output_span.get(), output_span.strides());
+        // Not `auto`: see the note in Transform.hpp (gcc 13/14 generic-lambda placeholder bug).
+        decltype(output.span().template as_index<Index>()) output_span = output.span().template as_index<Index>();
+        output_accessor_t output_accessor(output_span.get(), output_span.strides());
 
         // Batch the optional pre/post matrices.
         // Not `auto`: gcc 13/14 substitute the type of an enclosing-scope `auto` local, named inside a
@@ -244,7 +245,7 @@ namespace noa::xform::details {
 
         // Prepare the symmetry.
         using real_t = nt::mutable_value_type_twice_t<Input>;
-        auto symmetry_matrices = symmetry.span();
+        decltype(symmetry.span()) symmetry_matrices = symmetry.span();
         auto symmetry_scaling = options.normalize ? 1 / static_cast<real_t>(symmetry_matrices.size() + 1) : real_t{1};
         using symmetry_matrices_t = decltype(symmetry_matrices);
 
