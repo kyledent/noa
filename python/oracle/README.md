@@ -43,5 +43,22 @@ shapes and the files are read as flat data.
 | `fft.c2c` | `shape`, `rank`, `norm`, `sign` (-1 forward, 1 backward) | `noa::fft::c2c` |
 | `fft.next_fast_size` | `sizes` | `noa::fft::next_fast_size`, one result per line on stdout |
 
-Adding an operation: one function in `noa_oracle.cpp`, one line in `run()`, one row here, and a
+### Timing mode
+
+With `"repeat": N` (N > 0) in the spec, the operation is called once as usual and its output is
+written; it is then called `"warmup"` more times (default 0), untimed, and `N` more times, timed.
+Each timed region is the noa call followed by a synchronisation of the result's stream, so GPU
+work is finished inside it; reading and writing files, and the fresh copy of the input that
+`fft.c2r` needs for every call, are outside it. The times go to `<first output>.timing.json`:
+
+```json
+{"op": "fft.r2c", "device": "cpu", "threads": 1, "warmup": 3, "repeat": 20,
+ "first_call_s": 0.0123, "times_s": [0.0011, 0.0011]}
+```
+
+`first_call_s` is the call whose output was written: it includes whatever the library sets up on
+first use (FFT plans, GPU kernels). `fft.next_fast_size` has no output and is not timed. Without
+`repeat` nothing changes.
+
+Adding an operation: one function in `noa_oracle.cpp` that ends in `execute_on` (or `execute`), one line in `run()`, one row here, and a
 test in `../tests/` that uses `oracle.run_oracle`.

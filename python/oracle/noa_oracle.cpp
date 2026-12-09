@@ -10,10 +10,16 @@
 //   {"op": "fft.remap", "device": "cpu", "inputs": ["in.mrc"], "outputs": ["out.mrc"], ...op arguments...}
 // Arrays travel as 4-D BDHW, float32 (MRC mode 2) or complex64 (MRC mode 4). Every "shape" in a spec is a
 // list of four integers. See README.md for the operations and their arguments.
+//
+// Timing mode: with "repeat" > 0 in the spec, the operation is called "warmup" + "repeat" more times after the
+// outputs have been written, and the wall time of each repeat is written to "<first output>.timing.json".
 
+#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -33,6 +39,8 @@ namespace {
     struct Call {
         YAML::Node spec;
         ArrayOption options;
+        std::string device{"cpu"};
+        i32 threads{1};
 
         [[nodiscard]] auto shape(const char* key) const -> Shape4 {
             const auto v = spec[key].as<std::vector<isize>>();
@@ -63,13 +71,71 @@ namespace {
         }
     };
 
+    // Runs `compute(prepare())`, writes its result to the first output and, in timing mode, calls it again
+    // "warmup" + "repeat" times. Only `compute` is timed, followed by a synchronisation of the result's
+    // stream, so that asynchronous (GPU) work is finished inside the timed region. `prepare` is called before
+    // every call, untimed and synchronised: it is where an operation that destroys its input gets a fresh copy.
+    // File I/O is never timed.
+    template<typename Prepare, typename Compute>
+    void execute(const Call& call, Prepare&& prepare, Compute&& compute) {
+        using clock = std::chrono::steady_clock;
+        const auto timed_call = [&](f64& seconds) {
+            decltype(auto) argument = prepare(); // a reference to the input, or a fresh copy
+            argument.eval();
+            const auto start = clock::now();
+            auto output = compute(argument);
+            output.eval();
+            seconds = std::chrono::duration<f64>(clock::now() - start).count();
+            return output;
+        };
+
+        f64 first_call{};
+        const auto output = timed_call(first_call);
+        noa::write_image(output, call.output(0));
+
+        const auto warmup = call.spec["warmup"] ? call.spec["warmup"].as<i32>() : 0;
+        const auto repeat = call.spec["repeat"] ? call.spec["repeat"].as<i32>() : 0;
+        if (repeat <= 0)
+            return;
+        f64 seconds{};
+        for (i32 i{}; i < warmup; ++i)
+            timed_call(seconds);
+        std::vector<f64> times;
+        for (i32 i{}; i < repeat; ++i) {
+            timed_call(seconds);
+            times.push_back(seconds);
+        }
+
+        auto sidecar = call.output(0);
+        sidecar += ".timing.json";
+        std::ofstream file(sidecar);
+        if (not file)
+            throw std::runtime_error("cannot write " + sidecar.string());
+        file << std::setprecision(9)
+             << "{\"op\": \"" << call.spec["op"].as<std::string>() << "\", "
+             << "\"device\": \"" << call.device << "\", "
+             << "\"threads\": " << call.threads << ", "
+             << "\"warmup\": " << warmup << ", "
+             << "\"repeat\": " << repeat << ", "
+             << "\"first_call_s\": " << first_call << ", "
+             << "\"times_s\": [";
+        for (usize i{}; i < times.size(); ++i)
+            file << (i ? ", " : "") << times[i];
+        file << "]}\n";
+    }
+
+    // For the operations that leave their input intact: the same array is passed to every call.
+    template<typename Input, typename Compute>
+    void execute_on(const Call& call, const Input& input, Compute&& compute) {
+        execute(call, [&]() -> const Input& { return input; }, compute);
+    }
+
     template<typename T>
     void fft_remap(const Call& call) {
         const auto layout = nf::Layout::from_string(call.spec["layout"].as<std::string>());
         const auto shape = call.shape("shape");
         const auto input = call.read<T>(0, layout.is_fx2xx() ? shape : shape.rfft());
-        const auto output = nf::remap(layout, input, shape, {.rank = call.rank()});
-        noa::write_image(output, call.output(0));
+        execute_on(call, input, [&](const auto& x) { return nf::remap(layout, x, shape, {.rank = call.rank()}); });
     }
 
     template<typename T>
@@ -82,39 +148,42 @@ namespace {
             .correct_nyquist = call.spec["correct_nyquist"] and call.spec["correct_nyquist"].as<bool>(),
         };
         const auto input = call.read<T>(0, layout.is_fx2xx() ? input_shape : input_shape.rfft());
-        Array<T, 4> output;
-        // The layout is a template argument in noa.
-        if (layout == nf::Layout::H2H)
-            output = nf::resize<"h2h">(input, input_shape, output_shape, options);
-        else if (layout == nf::Layout::HC2HC)
-            output = nf::resize<"hc2hc">(input, input_shape, output_shape, options);
-        else if (layout == nf::Layout::F2F)
-            output = nf::resize<"f2f">(input, input_shape, output_shape, options);
-        else if (layout == nf::Layout::FC2FC)
-            output = nf::resize<"fc2fc">(input, input_shape, output_shape, options);
-        else
+        if (layout.has_layout_change())
             throw std::runtime_error("fft.resize: the layout should be h, hc, f or fc");
-        noa::write_image(output, call.output(0));
+        // The layout is a template argument in noa.
+        execute_on(call, input, [&](const auto& x) -> Array<T, 4> {
+            if (layout == nf::Layout::H2H)
+                return nf::resize<"h2h">(x, input_shape, output_shape, options);
+            if (layout == nf::Layout::HC2HC)
+                return nf::resize<"hc2hc">(x, input_shape, output_shape, options);
+            if (layout == nf::Layout::F2F)
+                return nf::resize<"f2f">(x, input_shape, output_shape, options);
+            return nf::resize<"fc2fc">(x, input_shape, output_shape, options);
+        });
     }
 
     void fft_r2c(const Call& call) {
         const auto input = call.read<f32>(0, call.shape("shape"));
-        const auto output = nf::r2c(input, {.rank = call.rank(), .norm = call.norm()});
-        noa::write_image(output, call.output(0));
+        execute_on(call, input, [&](const auto& x) { return nf::r2c(x, {.rank = call.rank(), .norm = call.norm()}); });
     }
 
     void fft_c2r(const Call& call) {
         const auto shape = call.shape("shape");
         const auto input = call.read<c32>(0, shape.rfft());
-        const auto output = nf::c2r(input, shape, {.rank = call.rank(), .norm = call.norm()});
-        noa::write_image(output, call.output(0));
+        // A multidimensional c2r destroys its input (FFTW, cuFFT): give every call a fresh copy, untimed.
+        execute(
+            call,
+            [&] { return input.copy(); },
+            [&](const auto& x) { return nf::c2r(x, shape, {.rank = call.rank(), .norm = call.norm()}); }
+        );
     }
 
     void fft_c2c(const Call& call) {
         const auto input = call.read<c32>(0, call.shape("shape"));
         const auto sign = call.spec["sign"].as<i32>() < 0 ? nf::Sign::FORWARD : nf::Sign::BACKWARD;
-        const auto output = nf::c2c(input, sign, {.rank = call.rank(), .norm = call.norm()});
-        noa::write_image(output, call.output(0));
+        execute_on(call, input, [&](const auto& x) {
+            return nf::c2c(x, sign, {.rank = call.rank(), .norm = call.norm()});
+        });
     }
 
     // Writes one integer per line: the fast size of each requested size.
@@ -145,10 +214,13 @@ int main(int argc, char* argv[]) {
     try {
         Call call;
         call.spec = YAML::LoadFile(argv[1]);
-        const auto device = call.spec["device"] ? call.spec["device"].as<std::string>() : std::string("cpu");
+        if (call.spec["device"])
+            call.device = call.spec["device"].as<std::string>();
+        if (call.spec["threads"])
+            call.threads = call.spec["threads"].as<i32>();
         noa::Session::set_gpu_lazy_loading();
-        noa::Session::set_thread_limit(call.spec["threads"] ? call.spec["threads"].as<i32>() : 1);
-        call.options = ArrayOption(Device(device), Allocator::MANAGED);
+        noa::Session::set_thread_limit(call.threads);
+        call.options = ArrayOption(Device(call.device), Allocator::MANAGED);
         run(call);
     } catch (const std::exception& e) {
         std::cerr << "noa_oracle: " << e.what() << '\n';
