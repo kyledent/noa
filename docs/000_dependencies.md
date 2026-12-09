@@ -5,7 +5,7 @@ The minimum version is `3.30`. Note that CMake has almost no dependencies and ca
 
 ## `C++ compiler`
 
-The supported C++ compilers are `gcc >= 13` and `clang >= 16`. The C++ compiler can be specified to ensure that the correct host compiler is selected, or if the compiler is not installed in the default paths and is not found, by setting the `CMAKE_CXX_COMPILER` variable.
+The supported C++ compilers are `gcc >= 13` and `clang >= 19`. clang 18 and older cannot capture structured bindings in OpenMP regions, which the CPU backend relies on. The C++ compiler can be specified to ensure that the correct host compiler is selected, or if the compiler is not installed in the default paths and is not found, by setting the `CMAKE_CXX_COMPILER` variable.
 
 
 ## `CUDA` and `CUDAToolkit`
