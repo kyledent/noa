@@ -211,6 +211,7 @@ namespace noa::signal::details {
                 // As such, retrieve the frequency and if it is a valid frequency, convert back
                 // to an index and compute the memory offset.
                 const auto peak_frequency = nf::index2frequency<IS_CENTERED>(peak_index, input_size);
+                bool is_window_inside{true};
                 for (I i = -peak_radius, c{}; i <= peak_radius; ++i, ++c) {
                     if (i == 0) {
                         peak_window[c] = original_value;
@@ -220,14 +221,20 @@ namespace noa::signal::details {
                     if (-input_size / 2 <= frequency and frequency <= (input_size - 1) / 2) {
                         const auto index = nf::frequency2index<IS_CENTERED>(frequency, input_size);
                         peak_window[c] = input_line[index * input_stride];
+                    } else {
+                        is_window_inside = false; // this lag is outside the map: its buffer slot is not set
                     }
                 }
 
                 if constexpr (not IS_CENTERED)
                     peak_index = nf::fftshift(peak_index, input_size);
 
-                // Subpixel registration.
-                if (peak_radius == 1) {
+                // Subpixel registration. If part of the window is outside the map, no fit is possible along this
+                // dimension: keep the integer peak.
+                if (not is_window_inside) {
+                    peak_coordinate[dim] = static_cast<f64>(peak_index);
+                    peak_value += static_cast<f64>(original_value);
+                } else if (peak_radius == 1) {
                     auto [x, y] = lstsq_fit_quadratic_vertex_3points(peak_window[0], peak_window[1], peak_window[2]);
                     // Add x directly, since it's relative to peak_index.
                     peak_coordinate[dim] = static_cast<f64>(peak_index) + static_cast<f64>(x);
@@ -238,7 +245,7 @@ namespace noa::signal::details {
                     peak_value += static_cast<f64>(peak_window[0]);
                 } else {
                     QuadraticCurve<f64> curve = lstsq_fit_quadratic(peak_window.as_const());
-                    if (abs(curve.a) < 1e-6) {
+                    if (abs(curve.a) >= 1e-6) { // the vertex of a (nearly) flat parabola is meaningless
                         const f64 x = -curve.b / (2 * curve.a);
                         const f64 y = curve.a * x * x + curve.b * x + curve.c;
                         // x is within [0, size-1], so we need to subtract by peak_radius.
