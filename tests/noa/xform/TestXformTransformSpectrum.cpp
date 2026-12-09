@@ -54,6 +54,22 @@ TEST_CASE("xform::transform_spectrum_2d, vs scipy", "[asset]") {
 
             const auto input = noa::read_image<f32, 3>(input_filename, {.rank = 3}, options).data;
             const auto expected = noa::read_image<f32, 3>(expected_filename, {.rank = 3}, options).data;
+            {
+                // noa-data's generator (assets/util.py, fft_get_phase_shift) ignores fftshift=True in 2-D: on an
+                // ODD axis its phase ramp leaves a constant phase pi*shift/size, and it keeps the real part, so the
+                // expected image is scaled by cos(pi * sum(shift/size)) over the odd axes. Divide that out (the
+                // factor is 1 for even shapes). This is why tests 4 and 5 (255x395) failed.
+                f64 phase{};
+                for (usize i{}; i < 2; ++i) {
+                    const auto size = input.shape()[1 + i];
+                    if (size % 2)
+                        phase += static_cast<f64>(shift[i]) / static_cast<f64>(size);
+                }
+                if (phase != 0) {
+                    const auto factor = static_cast<f32>(1 / std::cos(noa::Constant<f64>::PI * phase));
+                    noa::ewise(noa::wrap(expected, factor), expected, noa::Multiply{});
+                }
+            }
             const auto output = noa::empty_like(expected);
             const auto input_fft = noa::empty<c32>(input.shape().rfft(), options);
             const auto input_fft_centered = noa::empty_like(input_fft);
@@ -69,8 +85,6 @@ TEST_CASE("xform::transform_spectrum_2d, vs scipy", "[asset]") {
 
             noa::fft::irfft2(output_fft, output, {.norm=FFT_NORM});
             REQUIRE(test::allclose_abs_safe(expected, output, 1e-4f));
-            // FIXME update asset
-            //       Match: failed at indices=[0, 59, 224], lhs=0.011315661, rhs=0.011420267, shape=[1, 255, 395], mode=Absolute, epsilon=0, total_abs_diff=14.724561, max_abs_diff=0.009894252
 
             ++count;
 
