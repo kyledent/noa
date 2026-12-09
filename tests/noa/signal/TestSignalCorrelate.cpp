@@ -333,3 +333,21 @@ TEST_CASE("signal::cross_correlation_peak, no registration") {
         REQUIRE(noa::allclose(indices.as<f64>(), peak_coord));
     }
 }
+
+TEST_CASE("signal::cross_correlation_peak, parabolic registration with radius 2") {
+    // A separable parabola with its vertex at a known sub-pixel position: the least-squares fit of a radius-2
+    // window recovers it exactly. The fit used to be applied only to (nearly) flat parabolas, so this returned
+    // the integer peak (16, 16).
+    const auto shape = Shape<isize, 2>{32, 32};
+    const auto xmap = Array<f64, 2>(shape);
+    const auto span = xmap.span();
+    constexpr f64 y0 = 16.3, x0 = 15.6;
+    for (isize y{}; y < shape[0]; ++y)
+        for (isize x{}; x < shape[1]; ++x)
+            span(y, x) = 100 - (static_cast<f64>(y) - y0) * (static_cast<f64>(y) - y0)
+                             - (static_cast<f64>(x) - x0) * (static_cast<f64>(x) - x0);
+    const auto [coord, value] = ns::cross_correlation_peak_2d<"fc2fc">(
+        xmap, {.registration_radius = Vec<i32, 2>{2, 2}});
+    REQUIRE(std::abs(coord[0] - y0) < 1e-6);
+    REQUIRE(std::abs(coord[1] - x0) < 1e-6);
+}

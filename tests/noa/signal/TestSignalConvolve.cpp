@@ -47,7 +47,7 @@ TEST_CASE("signal::convolve()", "[asset]") {
 
                 for (isize i{}; i < data.shape()[0]; ++i)
                     for (isize j{}; j < data.shape()[1]; ++j)
-                        for (isize k{}; k < data.shape()[1]; ++k)
+                        for (isize k{}; k < data.shape()[2]; ++k)
                             noa::signal::convolve_1d(data[i][j][k], result[i][j][k], filter[0][0]);
                 REQUIRE(test::allclose_abs_safe(expected, result, 1e-5));
             }
@@ -118,4 +118,14 @@ TEST_CASE("signal::convolve_separable()", "[asset]") {
             REQUIRE(test::allclose_abs_safe(expected, result, 1e-5));
         }
     }
+}
+
+TEST_CASE("signal::convolve, unsupported border modes are refused") {
+    // Only ZERO and REFLECT are implemented. Any other mode used to return without writing the output.
+    using namespace noa::types;
+    const auto input = noa::arange<f32>(Shape<isize, 1>{16});
+    const auto output = noa::zeros<f32>(Shape<isize, 1>{16});
+    const auto filter = noa::fill<f32>(Shape<isize, 1>{3}, 1.f / 3);
+    REQUIRE_THROWS_AS(noa::signal::convolve_1d(input, output, filter, {.border = noa::Border::CLAMP}), noa::Exception);
+    REQUIRE_NOTHROW(noa::signal::convolve_1d(input, output, filter, {.border = noa::Border::ZERO}));
 }
