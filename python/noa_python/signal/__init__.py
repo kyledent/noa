@@ -3,8 +3,8 @@
 """Signal processing (noa::signal).
 
 The functions are re-exported here under noa's names: ``signal.bandpass(...)``,
-``signal.phase_shift_2d(...)``. Three sub-modules hold a function of their own name
-(``bandpass``, ``phase_shift``, ``filter_spectrum``), so ``signal.bandpass`` is the function; to
+``signal.phase_shift_2d(...)``. Four sub-modules hold a function of their own name
+(``bandpass``, ``phase_shift``, ``filter_spectrum``, ``convolve``), so ``signal.bandpass`` is the function; to
 reach such a module itself use ``importlib.import_module("noa_python.signal.bandpass")``.
 """
 from .bandpass import (  # noqa: F401
@@ -23,6 +23,34 @@ from .bandpass import (  # noqa: F401
     lowpass_1d,
     lowpass_2d,
     lowpass_3d,
+)
+from .convolve import (  # noqa: F401
+    convolve,
+    convolve_1d,
+    convolve_2d,
+    convolve_3d,
+    convolve_separable,
+    convolve_separable_1d,
+    convolve_separable_2d,
+    convolve_separable_3d,
+)
+from .correlate import (  # noqa: F401
+    REGISTRATION_RADIUS_LIMIT,
+    Correlation,
+    cross_correlation_map,
+    cross_correlation_map_1d,
+    cross_correlation_map_2d,
+    cross_correlation_map_3d,
+    cross_correlation_peak,
+    cross_correlation_peak_1d,
+    cross_correlation_peak_2d,
+    cross_correlation_peak_3d,
+    cross_correlation_peaks,
+    cross_correlation_peaks_1d,
+    cross_correlation_peaks_2d,
+    cross_correlation_peaks_3d,
+    cross_correlation_score,
+    cross_correlation_scores,
 )
 from .ctf import (  # noqa: F401
     CTFAnisotropic,

@@ -50,6 +50,8 @@ the fixes carried on this fork. Rows that were dropped keep their number retired
 | D10 | `signal.phase_shift` | The frequency arithmetic is done in the dtype of `shifts`; Python numbers count as double. | noa takes it from the value type of the shift vector. |
 | D11 | `signal.window_*` | The single-sample overloads are named `window_*_sample`. A window of 0 elements is an empty array, and its half-window is refused. | No overloads; noa returns one uninitialised element for that half-window. |
 | D12 | `signal.standardize_ifft`, half layouts | Works for widths 1 to 4 with rank 1. | noa appears to reject or mishandle them. |
+| D18 | `signal.convolve*` | Borders other than ZERO and REFLECT, a separable convolution with no filter, a rank-2 separable convolution with a height filter, and a rank-1 convolution with batched one-element filters raise `NotImplementedError`. Batched separable filters `(B.., K)` work. | In noa the first four leave the output unwritten or drop a filter, and the last cannot be called. |
+| D19 | `signal.cross_correlation_peak(s)` | Always return `(coordinates, values)`, the coordinates as float64 `(B.., R)` in `(z, y, x)` order, centred convention. A peak within the registration radius of the lowest or highest lag raises `NotImplementedError`. | No output arguments; noa fits such a peak with unset samples. |
 | D13 | `xform.transform_2d/3d`, `xform.cubic_bspline_prefilter` | No output argument; `output_shape=` gives the output window (default: the input's). Batch axes of the input and of the matrices broadcast. A single matrix may be a NumPy array with a CuPy input: it is a parameter, like noa's `Mat` passed by value. | Functions return new arrays. |
 | D14 | `xform.interpolate` | One function over arrays of coordinates `(.., N)` in `(z, y, x)` order, in place of noa's per-element `Interpolator`. | Array expressions. |
 | D15 | `xform.Interp.*_FAST` | Same as the plain methods. GPU texture hardware (8-bit weights) is not used or emulated. | It is what noa does for arrays; noa uses textures only for `Texture` inputs. Against noa-CUDA with textures expect differences of 0.01 to 0.03 on data of order 1. |
@@ -85,8 +87,8 @@ Every test that takes the `xp` fixture runs once per backend. Three kinds of ref
 | noa module | State |
 |---|---|
 | `fft`: layouts, index/frequency helpers, `remap`, `resize`, `r2c`/`c2r`/`c2c`, `next_fast_size` | ported; references 1, 2 and 4 |
-| `signal`: `CTFIsotropic`, `CTFAnisotropic`, `ctf_isotropic`, `ctf_anisotropic`, `relativistic_electron_wavelength`; `phase_shift`; `lowpass`, `highpass`, `bandpass`; `filter_spectrum`; `standardize_ifft`; `window_gaussian`, `window_blackman`, `window_sinc` | ported; references 1, 2 and 4 |
-| `signal`: convolution, cross-correlation and peaks, FSC, median filter, least squares | not yet |
+| `signal`: `CTFIsotropic`, `CTFAnisotropic`, `ctf_isotropic`, `ctf_anisotropic`, `relativistic_electron_wavelength`; `phase_shift`; `lowpass`, `highpass`, `bandpass`; `filter_spectrum`; `standardize_ifft`; `window_gaussian`, `window_blackman`, `window_sinc`; `convolve`, `convolve_separable`; `cross_correlation_map`, `cross_correlation_peak(s)`, `cross_correlation_score(s)` | ported; references 1, 2 and 4 (none for cross-correlation) |
+| `signal`: FSC, median filter | not yet |
 | `xform`: matrices (`scale`, `rotate`, `rotate_x/y/z`, `translate`, `affine`, `linear`), Euler angles (`euler2matrix`, `matrix2euler`), `Interp`, `Border`, real-space interpolation (nearest, linear, cubic, cubic B-spline, Lanczos 4/6/8), `cubic_bspline_prefilter`, `transform_2d/3d` | ported; references 1, 2 and 4 |
 | `xform`: quaternions, spectrum interpolation and `transform_spectrum`, polar transforms, rotational averages, symmetry, shapes, Fourier insertion/extraction, projection, textures | not yet |
 | `io` | not yet (planned: `mrcfile`, `tifffile`) |
