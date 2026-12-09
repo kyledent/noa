@@ -213,3 +213,25 @@ TEST_CASE("fft::resize, correct_nyquist does not depend on the layout") {
         REQUIRE(test::allclose_abs_safe(via_f, via_fc_as_f, 1e-3));
     }
 }
+
+TEST_CASE("fft::resize, correct_nyquist with a run-time rank of 1") {
+    // The run-time rank path is compiled for R = 3 and used to apply the Nyquist correction to rank-1 resizes,
+    // while resize_1d (compile-time rank) skips it, as documented (rank 2 or 3). Both must agree.
+    std::vector<Device> devices{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    const auto input_shape = Shape<isize, 2>{3, 64};
+    const auto output_shape = Shape<isize, 2>{3, 40};
+    for (auto& device: devices) {
+        const auto stream = StreamGuard(device);
+        const auto options = ArrayOption(device, Allocator::MANAGED);
+        INFO(device);
+
+        const Array real = noa::random(noa::Uniform<f32>{-50, 50}, input_shape, options);
+        const Array rfft = nf::r2c(real, {.rank = 1});
+        const Array runtime_rank = nf::resize<"h2h">(rfft, input_shape, output_shape, {.rank = 1, .correct_nyquist = true});
+        const Array compile_time_rank = nf::resize_1d<"h2h">(rfft, input_shape, output_shape, {.correct_nyquist = true});
+        REQUIRE(test::allclose_abs_safe(runtime_rank, compile_time_rank, 1e-6));
+    }
+}

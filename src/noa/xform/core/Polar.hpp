@@ -174,7 +174,7 @@ namespace noa::xform {
     /// \param log_polar            Whether this is the log-polar coordinates system.
     template<nt::real T, nt::sinteger I>
     [[nodiscard]] NOA_IHD auto cartesian2polar(
-        const Vec<T, 2>& cartesian_coordinate,
+        Vec<T, 2> cartesian_coordinate,
         const Vec<T, 2>& cartesian_center,
         const Vec<I, 2>& polar_shape,
         const Vec<T, 2>& radius_range,

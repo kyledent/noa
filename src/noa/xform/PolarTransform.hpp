@@ -39,7 +39,7 @@ namespace noa::xform::details {
             m_start_angle(angle_range.start),
             m_start_radius(radius_range.start)
         {
-            NOA_ASSERT(radius_range[1] - radius_range[0] >= 0);
+            NOA_ASSERT(radius_range.stop - radius_range.start >= 0);
             m_step_angle = angle_range.for_size(polar_shape[0]).step;
             m_step_radius = radius_range.for_size(polar_shape[1]).step;
         }
@@ -376,13 +376,13 @@ namespace noa::xform {
                 } else {
                     if constexpr (OPTIONS.generate_gpu_isize) {
                         details::launch_cartesian_polar<OPTIONS, false, true, isize>(
-                            NOA_FWD(cartesian), NOA_FWD(polar), cartesian_center, options);
+                            NOA_FWD(polar), NOA_FWD(cartesian), cartesian_center, options);
                     } else {
                         check(nd::is_accessor_access_safe<i32>(cartesian, cartesian.shape()) and
                               nd::is_accessor_access_safe<i32>(polar, polar.shape()),
                               "isize indexing not instantiated for GPU devices, see generate_gpu_size option");
                         details::launch_cartesian_polar<OPTIONS, false, true, i32>(
-                            NOA_FWD(cartesian), NOA_FWD(polar), cartesian_center, options);
+                            NOA_FWD(polar), NOA_FWD(cartesian), cartesian_center, options);
                     }
                     return;
                 }
@@ -392,7 +392,7 @@ namespace noa::xform {
             }
         } else {
             #ifdef NOA_ENABLE_GPU
-            check(polar.device().is_cpu());
+            check(cartesian.device().is_cpu());
             #endif
         }
         if constexpr (OPTIONS.generate_cpu) {
@@ -400,7 +400,7 @@ namespace noa::xform {
                 NOA_FWD(polar), NOA_FWD(cartesian), cartesian_center, options);
         } else {
             #ifdef NOA_ENABLE_GPU
-            check(polar.device().is_gpu());
+            check(cartesian.device().is_gpu());
             #else
             static_assert(nt::always_false<Input>, "CPU-only builds must generate the CPU codepath");
             #endif

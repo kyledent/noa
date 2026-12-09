@@ -32,15 +32,48 @@ namespace noa::xform {
 
             // From https://www.euclideanspace.com/maths/geometry/rotations/conversions/matrixToQuaternion/index.htm
             // Adapted to our zyx axis convention.
-            mat33_type mat = matrix.template as<value_type>();
+            //
+            // The largest component is taken from the diagonal and the others from the off-diagonal terms divided by
+            // it (Shepperd's method). Taking every component from the diagonal and its sign from an off-diagonal
+            // difference fails for rotations by pi, where those differences are all zero (every sign came out +).
+            // In the usual xyz order the matrix is ours (zyx) with its indices reversed: r(i, j) = mat[2 - i][2 - j].
+            const mat33_type mat = matrix.template as<value_type>();
+            const value_type ww = 1 + mat[2][2] + mat[1][1] + mat[0][0];
+            const value_type xx = 1 + mat[2][2] - mat[1][1] - mat[0][0];
+            const value_type yy = 1 - mat[2][2] + mat[1][1] - mat[0][0];
+            const value_type zz = 1 - mat[2][2] - mat[1][1] + mat[0][0];
             Quaternion q;
-            q.w = sqrt(max(value_type{0}, 1 + mat[2][2] + mat[1][1] + mat[0][0])) / 2;
-            q.z = sqrt(max(value_type{0}, 1 - mat[2][2] - mat[1][1] + mat[0][0])) / 2;
-            q.y = sqrt(max(value_type{0}, 1 - mat[2][2] + mat[1][1] - mat[0][0])) / 2;
-            q.x = sqrt(max(value_type{0}, 1 + mat[2][2] - mat[1][1] - mat[0][0])) / 2;
-            q.z = copysign(q.z, mat[1][2] - mat[2][1]);
-            q.y = copysign(q.y, mat[2][0] - mat[0][2]);
-            q.x = copysign(q.x, mat[0][1] - mat[1][0]);
+            if (ww >= xx and ww >= yy and ww >= zz) {
+                q.w = sqrt(ww) / 2;
+                const value_type s = 1 / (4 * q.w);
+                q.x = (mat[0][1] - mat[1][0]) * s;
+                q.y = (mat[2][0] - mat[0][2]) * s;
+                q.z = (mat[1][2] - mat[2][1]) * s;
+            } else if (xx >= yy and xx >= zz) {
+                q.x = sqrt(xx) / 2;
+                const value_type s = 1 / (4 * q.x);
+                q.w = (mat[0][1] - mat[1][0]) * s;
+                q.y = (mat[2][1] + mat[1][2]) * s;
+                q.z = (mat[2][0] + mat[0][2]) * s;
+            } else if (yy >= zz) {
+                q.y = sqrt(yy) / 2;
+                const value_type s = 1 / (4 * q.y);
+                q.w = (mat[2][0] - mat[0][2]) * s;
+                q.x = (mat[2][1] + mat[1][2]) * s;
+                q.z = (mat[1][0] + mat[0][1]) * s;
+            } else {
+                q.z = sqrt(zz) / 2;
+                const value_type s = 1 / (4 * q.z);
+                q.w = (mat[1][2] - mat[2][1]) * s;
+                q.x = (mat[2][0] + mat[0][2]) * s;
+                q.y = (mat[1][0] + mat[0][1]) * s;
+            }
+            if (q.w < 0) { // q and -q are the same rotation; keep w >= 0, as before
+                q.w = -q.w;
+                q.x = -q.x;
+                q.y = -q.y;
+                q.z = -q.z;
+            }
             return q;
         }
 
