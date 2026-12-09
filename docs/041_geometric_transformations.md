@@ -28,12 +28,11 @@ transformations is trivial, as explained above. As such, when matrices are passe
 
 The rightmost BDHW dimension order is used throughout the library. That includes multidimensional arrays, shape and strides, vectors (e.g. translation vectors, quaternions), but it also includes rotation and affine matrices.
 
-Left-most matrices are admittedly more frequent, but note that: 1) the `noa::geometry` namespace provide tools to construct matrices from scaling factors, translation vectors, rotation angles and Euler angles, so users rarely have to construct matrices themselves and 2) leftmost matrices can easily be converted to right-most matrices.
+Left-most matrices are admittedly more frequent, but note that: 1) the `noa::xform` namespace provides tools to construct matrices from scaling factors, translation vectors, rotation angles and Euler angles, so users rarely have to construct matrices themselves and 2) leftmost matrices can easily be converted to right-most matrices.
 
 ```c++
 using namespace ::noa::types;
-namespace ng = ::noa::geometry;
-namespace ni = ::noa::indexing;
+namespace nx = ::noa::xform;
 
 // Example of a 4x4 affine matrix, in the leftmost
 // and rightmost order:
@@ -53,7 +52,7 @@ namespace ni = ::noa::indexing;
 // matrices, the library provides utilities to convert them to
 // rightmost matrices:
 Mat44 rightmost = nx::translate(Vec{0., 0., 1.}); // zyx
-Mat44 leftmost = ni::reorder(rightmost_matrix, Vec{2, 1, 0, 3});
+Mat44 leftmost = rightmost.permute(Vec{2, 1, 0, 3});
 
 // Transform a vector.
 const auto vector = Vec{0., 0., 1.}; // unit vector x
@@ -64,12 +63,12 @@ const auto rotated_vector = rotation_z * vector;
 // around z by 45 degrees.
 i64 z = 64, y = 64, x = 64;
 Shape<i64, 3> shape{z, y, x};
-Vec<f64, 3> rotation_center = (shape.vec / 2).as<f64>{};
+Vec<f64, 3> rotation_center = (shape.vec / 2).as<f64>();
 // ... which is equivalent to Vec<f64, 3>::from_values(z/2, y/2, x/2)
 Mat<f64, 3, 3> rotation_z = nx::rotate_z(noa::deg2rad(45.));
 Mat<f32, 4, 4> inverse_transform = (
     nx::translate(rotation_center) *
-    nx::linear2affine(rotation_z) *
+    nx::affine(rotation_z) *
     nx::translate(-rotation_center)
 ).inverse().as<f32>();
 

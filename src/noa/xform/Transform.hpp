@@ -184,7 +184,7 @@ namespace noa::xform {
     ///     3D: ((Bo..,)Do,Ho,Wo) Output 3D array(s).
     /// \param[in] inverse_matrices:
     ///     2D: 2x3 or 3x3 inverse HW affine matrices.
-    ///     3D: 3x4 or 4x4 inverse HW affine matrices.
+    ///     3D: 3x4 or 4x4 inverse DHW affine matrices.
     ///     One matrix, or a contiguous (Bo..) array matching the output batches.
     ///     Sets the floating-point precision of the transformation and interpolation.
     /// \param options:
