@@ -63,6 +63,10 @@ jobs:
             -DNOA_BUILD_BENCHS=OFF \
             ${{ startsWith(matrix.cc, 'gcc') && '-DCMAKE_CXX_FLAGS=-fconcepts-diagnostics-depth=3' || '' }}
 
+      - name: Show the configure log
+        if: failure()
+        run: tail -n 120 build/CMakeFiles/CMakeConfigureLog.yaml || true
+
       - name: Build
         # Keep going past the first failure so one run reports every translation unit that fails.
         run: cmake --build build --parallel 4 -- -k 0
