@@ -169,6 +169,23 @@ def test_correct_nyquist_agrees_between_f_and_fc(xp, rng, big, small, rank):
         assert abs(image.imag).max() > 1e-4
 
 
+def test_correct_nyquist_rank_1_makes_the_nyquist_element_real(xp, rng):
+    """As noa does with a run-time rank (checked against the C++ through the oracle)."""
+    big, small = (3, 16), (3, 10)
+    h = xp.asarray(np.fft.rfft(rng.normal(size=big), axis=-1, norm="forward"))
+    fixed = to_np(nf.resize("h", h, big, small, rank=1, correct_nyquist=True))
+    raw = to_np(nf.resize("h", h, big, small, rank=1))
+    np.testing.assert_array_equal(fixed[:, :-1], raw[:, :-1])
+    np.testing.assert_array_equal(fixed[:, -1], raw[:, -1].real)
+    assert abs(raw[:, -1].imag).max() > 1e-3  # control: there was something to remove
+    back = to_np(nf.r2c(nf.c2r(xp.asarray(fixed), small, rank=1), rank=1))
+    np.testing.assert_allclose(back, fixed, rtol=0, atol=1e-13)
+    # An odd new size, or no crop: nothing changes.
+    np.testing.assert_array_equal(
+        to_np(nf.resize("h", h, big, (3, 9), rank=1, correct_nyquist=True)), to_np(nf.resize("h", h, big, (3, 9), rank=1))
+    )
+
+
 def test_errors(xp):
     x = xp.zeros((10, 7), dtype=np.complex64)
     with pytest.raises(ValueError, match="crop and pad"):

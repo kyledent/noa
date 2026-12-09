@@ -63,9 +63,11 @@ def resize(
     rank:
         Number of trailing axes that are transformed. Required for 2-D and 3-D arrays.
     correct_nyquist:
-        For rank 2 or 3, after cropping an axis to a new even size, restore the Hermitian
-        symmetry of the new Nyquist planes by conjugate-averaging the Hermitian pairs. Without
-        it, the inverse real transform of the result is implementation-defined.
+        After cropping an axis to a new even size, restore the Hermitian symmetry of the new
+        Nyquist planes by conjugate-averaging the Hermitian pairs. Without it, the inverse real
+        transform of the result is implementation-defined. For rank 1 this makes the new Nyquist
+        element real, which is what noa does when the rank is given at run time (its
+        compile-time rank-1 form, ``resize_1d``, skips the correction).
 
     Returns
     -------
@@ -131,7 +133,7 @@ def resize(
     if out is x:
         out = x.copy()
 
-    if correct_nyquist and crop and rank >= 2:
+    if correct_nyquist and crop:
         out = xp.ascontiguousarray(out)
         _correct_nyquist(xp, out, input_shape, output_shape, rank, is_full=is_full, centered=centered)
     return out
@@ -158,7 +160,7 @@ def _correct_nyquist(xp, out, input_shape, output_shape, rank, *, is_full: bool,
         out[sel] = _symmetrize(xp, out[sel], axes, [output_shape[a] for a in axes], centered=centered)
 
     # Height: the plane at y = Nyquist. In a half transform only x = 0 still needs it.
-    if output_shape[h] > 1 and cropped_to_even(h):
+    if rank >= 2 and output_shape[h] > 1 and cropped_to_even(h):
         nyquist_y = int(frequency2index(-(output_shape[h] // 2), output_shape[h], centered=centered))
         _correct_plane(xp, out, output_shape, rank, h, nyquist_y, is_full=is_full, centered=centered)
 
