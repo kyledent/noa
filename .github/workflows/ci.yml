@@ -25,12 +25,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # gcc 13 and clang 16 are the documented minima. clang 18 is kept to track the
-          # alias-template deduction it lacks (C++20, clang >= 19).
+          # gcc 13 and clang 19 are the minima (docs/000_dependencies.md). clang picks the newest
+          # installed gcc's libstdc++, so it needs that libstdc++'s headers too.
           - { cc: gcc-13,   cxx: g++-13,     packages: "g++-13" }
           - { cc: gcc-14,   cxx: g++-14,     packages: "g++-14" }
-          - { cc: clang-18, cxx: clang++-18, packages: "clang-18 libomp-18-dev" }
-          - { cc: clang-19, cxx: clang++-19, packages: "clang-19 libomp-19-dev" }
+          - { cc: clang-19, cxx: clang++-19, packages: "clang-19 libomp-19-dev libstdc++-14-dev" }
     steps:
       - uses: actions/checkout@v4
 
