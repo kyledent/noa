@@ -56,3 +56,25 @@ TEST_CASE("xform::Quaternion") {
         }
     }
 }
+
+TEST_CASE("xform::Quaternion::from_matrix, rotations by pi") {
+    // For a half turn the off-diagonal differences that used to give the signs are all zero, so every imaginary
+    // part came out non-negative (a half turn about (x, y) = (1, -1)/sqrt(2) became one about (1, 1)/sqrt(2)).
+    using namespace ::noa::types;
+    using noa::xform::Quaternion;
+    const f64 s = 1 / std::sqrt(2.);
+    const Vec<f64, 3> axes_zyx[]{{0, -s, s}, {s, s, 0}, {-s, 0, s}, {0, 0, 1}, {1, 0, 0}, {0.6, -0.8, 0}};
+    for (const auto& axis: axes_zyx) {
+        const auto expected = Quaternion<f64>::from_coefficients(Vec<f64, 4>{axis[0], axis[1], axis[2], 0});
+        const auto matrix = expected.to_matrix();
+        const auto got = Quaternion<f64>::from_matrix(matrix);
+        INFO(axis);
+        // q and -q are the same rotation.
+        const f64 same = std::abs(got.z - expected.z) + std::abs(got.y - expected.y) +
+                         std::abs(got.x - expected.x) + std::abs(got.w - expected.w);
+        const f64 opposite = std::abs(got.z + expected.z) + std::abs(got.y + expected.y) +
+                             std::abs(got.x + expected.x) + std::abs(got.w + expected.w);
+        REQUIRE(std::min(same, opposite) < 1e-12);
+        REQUIRE(noa::allclose(got.to_matrix(), matrix, 1e-12));
+    }
+}
