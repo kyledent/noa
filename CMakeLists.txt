@@ -54,6 +54,13 @@ elseif (CMAKE_CXX_STANDARD LESS 20)
     message(FATAL_ERROR "C++20 or later is required, but got CMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD}")
 endif ()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# noa uses no C++20 modules. Without this, CMake >= 3.28 with Ninja scans every C++20 source for module
+# dependencies, which needs clang-scan-deps with clang: where that tool is not installed, configure fails
+# (FindThreads' try_compile is the first casualty).
+if (NOT DEFINED CMAKE_CXX_SCAN_FOR_MODULES)
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+endif ()
 set(CMAKE_CXX_EXTENSIONS OFF)  # use -std=c++20 instead of -std=gnu++20
 
 # Sets and prints info about the toolchain.
