@@ -363,7 +363,11 @@ namespace noa::fft {
 
                 if (is_even(output_shape_r[R - 1]) and input_shape_r[R - 1] > output_shape_r[R - 1]) {
                     // For 2D transforms, this fixes the column (y=all,x=nyquist).
-                    const auto nyquist_x = output_shape_r[R - 1] / 2;
+                    // Half transforms are never centred along the width, so Nyquist is the last column. A full centred
+                    // transform has its zero frequency at W/2 and Nyquist at index 0, as for the other axes below.
+                    const auto nyquist_x = IS_FULL ?
+                        nf::frequency2index<IS_CENTERED>(-output_shape_r[R - 1] / 2, output_shape_r[R - 1]) :
+                        output_shape_r[R - 1] / 2;
                     const auto plane = output_br.subregion(Ellipsis{}, nyquist_x); // ((b..,)h,1)
                     correct_redundant_plane.template operator()<true>(plane, R - 1);
                 }
