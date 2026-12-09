@@ -87,8 +87,8 @@ Every test that takes the `xp` fixture runs once per backend. Three kinds of ref
 | `fft`: layouts, index/frequency helpers, `remap`, `resize`, `r2c`/`c2r`/`c2c`, `next_fast_size` | ported; references 1, 2 and 4 |
 | `signal`: `CTFIsotropic`, `CTFAnisotropic`, `ctf_isotropic`, `ctf_anisotropic`, `relativistic_electron_wavelength`; `phase_shift`; `lowpass`, `highpass`, `bandpass`; `filter_spectrum`; `standardize_ifft`; `window_gaussian`, `window_blackman`, `window_sinc` | ported; references 1, 2 and 4 |
 | `signal`: convolution, cross-correlation and peaks, FSC, median filter, least squares | not yet |
-| `xform`: matrices (`scale`, `rotate`, `rotate_x/y/z`, `translate`, `affine`, `linear`), `Interp`, `Border`, real-space interpolation (nearest, linear, cubic, cubic B-spline, Lanczos 4/6/8), `cubic_bspline_prefilter`, `transform_2d/3d` | ported; references 1, 2 and 4 (2-D) |
-| `xform`: Euler angles, quaternions, spectrum interpolation and `transform_spectrum`, polar transforms, rotational averages, symmetry, shapes, Fourier insertion/extraction, projection, textures | not yet |
+| `xform`: matrices (`scale`, `rotate`, `rotate_x/y/z`, `translate`, `affine`, `linear`), Euler angles (`euler2matrix`, `matrix2euler`), `Interp`, `Border`, real-space interpolation (nearest, linear, cubic, cubic B-spline, Lanczos 4/6/8), `cubic_bspline_prefilter`, `transform_2d/3d` | ported; references 1, 2 and 4 |
+| `xform`: quaternions, spectrum interpolation and `transform_spectrum`, polar transforms, rotational averages, symmetry, shapes, Fourier insertion/extraction, projection, textures | not yet |
 | `io` | not yet (planned: `mrcfile`, `tifffile`) |
 
 ## Porting rules

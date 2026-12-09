@@ -3,7 +3,7 @@
 # Ported from noa (T. Frosio), src/noa/xform/.
 """Geometric transformations and interpolation (noa::xform).
 
-Sub-modules: ``geometry`` (matrices), ``interpolation`` (``Interp``, ``Border`` and the
+Sub-modules: ``geometry`` (matrices), ``euler`` (Euler angles), ``interpolation`` (``Interp``, ``Border`` and the
 real-space interpolators), ``prefilter`` (cubic B-spline prefilter) and ``transform``
 (``transform_2d``, ``transform_3d``). Their functions are re-exported here under noa's names,
 except the generic ``transform.transform``, which would hide the sub-module of that name.
@@ -11,6 +11,7 @@ except the generic ``transform.transform``, which would hide the sub-module of t
 Matrices and vectors are in ``(z, y, x)`` order. A transform takes the *inverse* matrix: it
 maps output coordinates to input coordinates.
 """
+from .euler import euler2matrix, matrix2euler  # noqa: F401
 from .geometry import (  # noqa: F401
     affine,
     linear,
