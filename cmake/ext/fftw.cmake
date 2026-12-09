@@ -5,7 +5,7 @@ if (TARGET FFTW3::fftw3)
     message(STATUS "Target already exists: FFTW3::fftw3")
 else ()
     set(FFTW3_REPOSITORY https://github.com/thomasfrosio/fftw3)
-    set(FFTW3_TAG main)
+    set(FFTW3_TAG cde0ffececc6732b80d67dba18137321e91b0e6a) # main as of 2026-12-09; pinned so builds are reproducible
 
     message(STATUS "Repository: ${FFTW3_REPOSITORY}")
     message(STATUS "Git tag: ${FFTW3_TAG}")

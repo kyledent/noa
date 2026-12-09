@@ -5,7 +5,7 @@ if (TARGET yaml-cpp::yaml-cpp)
     message(STATUS "Target already exists: yaml-cpp::yaml-cpp")
 else ()
     set(yaml-cpp_REPOSITORY https://github.com/thomasfrosio/yaml-cpp)
-    set(yaml-cpp_TAG master)
+    set(yaml-cpp_TAG ee52744a3196c32f29536b4671c703146cac9cb6) # master as of 2026-12-09; pinned so builds are reproducible
 
     message(STATUS "Repository: ${yaml-cpp_REPOSITORY}")
     message(STATUS "Git tag: ${yaml-cpp_TAG}")
