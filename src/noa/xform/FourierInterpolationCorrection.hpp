@@ -143,9 +143,10 @@ namespace noa::xform {
 
         // Get the center of the geometric transform.
         // If not specified, use the default center of N//2 (integer division)
+        // Compare before the cast: f64::max is out of range for f32.
         auto center_r = options.center.template as<coord_t>();
         for (usize i{}; i < R; ++i)
-            if (center_r[i] == std::numeric_limits<coord_t>::max())
+            if (options.center[i] == std::numeric_limits<f64>::max())
                 center_r[i] = static_cast<coord_t>(shape_r[i] / 2);
 
         // Get the shape of the Fourier transform.
