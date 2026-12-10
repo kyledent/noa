@@ -365,6 +365,194 @@ namespace {
         });
     }
 
+    // -- second wave: convolution, correlation, polar grids, spectrum transforms, rotational average ---------
+
+    [[nodiscard]] auto linspace_or(const Call& call, const char* key, const noa::Linspace<f64>& fallback)
+        -> noa::Linspace<f64> {
+        if (not call.spec[key])
+            return fallback;
+        const auto v = call.spec[key].as<std::vector<f64>>(); // start, stop, endpoint (0 or 1)
+        return noa::Linspace<f64>{v.at(0), v.at(1), v.at(2) != 0};
+    }
+    [[nodiscard]] auto interp_or(const Call& call, const char* fallback) -> nx::Interp {
+        return interp_of(call.spec["interp"] ? call.spec["interp"].as<std::string>() : fallback);
+    }
+
+    // inputs: the array (BDHW) and the filter, stored as (1, d, h, w). "rank" is that of the filter.
+    void signal_convolve(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto fs4 = call.shape("filter_shape");
+        const auto options = ns::ConvolveOptions{
+            .border = border_of(call.spec["border"] ? call.spec["border"].as<std::string>() : "zero"),
+        };
+        const auto input = call.read<f32>(0, shape);
+        const auto filter = call.read<f32>(1, fs4);
+        const auto rank = call.rank();
+        execute_on(call, input, [&](const auto& x) {
+            auto output = noa::empty<f32>(shape, call.options);
+            if (rank == 1)
+                ns::convolve_1d(x, output, filter.reshape(Shape<isize, 1>{fs4[3]}), options);
+            else if (rank == 2)
+                ns::convolve_2d(x, output, filter.reshape(Shape<isize, 2>{fs4[2], fs4[3]}), options);
+            else if (rank == 3)
+                ns::convolve_3d(x, output, filter.reshape(Shape<isize, 3>{fs4[1], fs4[2], fs4[3]}), options);
+            else
+                throw std::runtime_error("signal.convolve: rank should be 1, 2 or 3");
+            return output;
+        });
+    }
+
+    // inputs: the half transforms of lhs and rhs. The map is written centred (h2fc).
+    void signal_cross_correlation_map(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto name = call.spec["mode"] ? call.spec["mode"].as<std::string>() : std::string("conventional");
+        auto mode = ns::Correlation::CONVENTIONAL;
+        if (name == "phase") mode = ns::Correlation::PHASE;
+        else if (name == "double_phase") mode = ns::Correlation::DOUBLE_PHASE;
+        else if (name == "mutual") mode = ns::Correlation::MUTUAL;
+        else if (name != "conventional") throw std::runtime_error("unknown correlation mode: " + name);
+        const auto options = ns::CrossCorrelationMapOptions{.mode = mode, .rank = call.rank(), .ifft_norm = call.norm()};
+        const auto lhs = call.read<c32>(0, shape.rfft());
+        const auto rhs = call.read<c32>(1, shape.rfft());
+        const auto buffer = noa::empty<c32>(shape.rfft(), call.options); // so that the inputs are left intact
+        execute_on(call, lhs, [&](const auto& x) {
+            auto output = noa::empty<f32>(shape, call.options);
+            ns::cross_correlation_map<"h2fc">(x, rhs, output, options, buffer);
+            return output;
+        });
+    }
+
+    // input: one centred map (fc), rank 2 or 3. Output: (1, 1, 1, rank + 1) = the peak coordinates, then its value.
+    template<usize N>
+    void signal_cross_correlation_peak(const Call& call) {
+        const auto shape = call.shape("shape");
+        auto options = ns::CrossCorrelationPeakOptions<N>{};
+        if (call.spec["registration_radius"]) {
+            const auto v = call.spec["registration_radius"].as<std::vector<i32>>();
+            for (usize i{}; i < N; ++i) options.registration_radius[i] = v.at(i);
+        }
+        if (call.spec["maximum_lag"]) {
+            const auto v = call.spec["maximum_lag"].as<std::vector<f64>>();
+            for (usize i{}; i < N; ++i) options.maximum_lag[i] = v.at(i);
+        }
+        auto shape_n = Shape<isize, N>{};
+        for (usize i{}; i < N; ++i) shape_n[i] = shape[4 - N + i];
+        const auto input = call.read<f32>(0, shape).reshape(shape_n);
+        execute_on(call, input, [&](const auto& x) {
+            const auto [coordinate, value] = ns::cross_correlation_peak<"fc2fc">(x, options);
+            auto output = noa::empty<f32>(Shape4{1, 1, 1, static_cast<isize>(N) + 1});
+            const auto span = output.span_1d();
+            for (usize i{}; i < N; ++i) span[static_cast<isize>(i)] = static_cast<f32>(coordinate[i]);
+            span[static_cast<isize>(N)] = static_cast<f32>(value);
+            return output;
+        });
+    }
+
+    // direction 0: cartesian (shape) to polar (polar_shape); 1: polar to cartesian. "center" is (y, x).
+    void xform_polar(const Call& call, int direction) {
+        const auto shape = call.shape("shape");
+        const auto polar_shape = call.shape("polar_shape");
+        const auto center = call.spec["center"].as<std::vector<f64>>();
+        const auto options = nx::PolarTransformOptions{
+            .rho_range = linspace_or(call, "rho_range", noa::Linspace<f64>{0, 0, false}),
+            .phi_range = linspace_or(call, "phi_range", noa::Linspace<f64>{0, 0, false}),
+            .interp = interp_or(call, "linear"),
+        };
+        const auto input = call.read<f32>(0, direction == 0 ? shape : polar_shape);
+        execute_on(call, input, [&](const auto& x) {
+            auto output = noa::empty<f32>(direction == 0 ? polar_shape : shape, call.options);
+            if (direction == 0)
+                nx::cartesian2polar(x, output, Vec<f64, 2>{center.at(0), center.at(1)}, options);
+            else
+                nx::polar2cartesian(x, output, Vec<f64, 2>{center.at(0), center.at(1)}, options);
+            return output;
+        });
+    }
+
+    // input: a centred half transform (hc); the output is a half transform (h), as in noa's own tests.
+    // "matrix" is the inverse rotation, row by row in (z, y, x) order: 4 values (2-D) or 9 (3-D).
+    // "shift", optional, is the real-space shift applied after the rotation.
+    void xform_transform_spectrum(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto values = call.spec["matrix"].as<std::vector<f32>>();
+        const auto shift = call.spec["shift"] ? call.spec["shift"].as<std::vector<f32>>() : std::vector<f32>{};
+        const auto options = nx::TransformSpectrumOptions{
+            .interp = interp_or(call, "linear"),
+            .fftfreq_cutoff = f64_or(call, "fftfreq_cutoff", 0.5),
+        };
+        const auto input = call.read<c32>(0, shape.rfft());
+        execute_on(call, input, [&](const auto& x) {
+            auto output = noa::empty<c32>(shape.rfft(), call.options);
+            if (values.size() == 4) {
+                const auto matrix = Mat<f32, 2, 2>::from_pointer(values.data());
+                if (shift.empty())
+                    nx::transform_spectrum_2d<"hc2h">(x, output, shape, matrix, noa::Empty{}, options);
+                else
+                    nx::transform_spectrum_2d<"hc2h">(x, output, shape, matrix, Vec<f32, 2>{shift.at(0), shift.at(1)}, options);
+            } else if (values.size() == 9) {
+                const auto matrix = Mat<f32, 3, 3>::from_pointer(values.data());
+                if (shift.empty())
+                    nx::transform_spectrum_3d<"hc2h">(x, output, shape, matrix, noa::Empty{}, options);
+                else
+                    nx::transform_spectrum_3d<"hc2h">(
+                        x, output, shape, matrix, Vec<f32, 3>{shift.at(0), shift.at(1), shift.at(2)}, options);
+            } else {
+                throw std::runtime_error("xform.transform_spectrum: the matrix should have 4 (2x2) or 9 (3x3) values");
+            }
+            return output;
+        });
+    }
+
+    // input: a real half transform (h) of logical "shape"; output: the polar grid (polar_shape), "h2fc".
+    void xform_spectrum2polar(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto polar_shape = call.shape("polar_shape");
+        const auto fallback = nx::PolarTransformSpectrumOptions{};
+        const auto options = nx::PolarTransformSpectrumOptions{
+            .spectrum_fftfreq = linspace_or(call, "spectrum_fftfreq", fallback.spectrum_fftfreq),
+            .rho_range = linspace_or(call, "rho_range", fallback.rho_range),
+            .phi_range = linspace_or(call, "phi_range", fallback.phi_range),
+            .interp = interp_or(call, "linear"),
+        };
+        const auto input = call.read<f32>(0, shape.rfft());
+        execute_on(call, input, [&](const auto& x) {
+            auto output = noa::empty<f32>(polar_shape, call.options);
+            nx::spectrum2polar<"h2fc">(x, shape, output, options);
+            return output;
+        });
+    }
+
+    // input: a real half transform (h) of logical "shape". rank 2: shape (B, 1, H, W), output (B, 1, n_shells);
+    // rank 3: shape (1, D, H, W), output (1, n_shells). "output": "average" (default) or "weights".
+    void xform_rotational_average(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto n_shells = call.spec["n_shells"].as<isize>();
+        const auto fallback = nx::RotationalAverageOptions{};
+        const auto options = nx::RotationalAverageOptions{
+            .input_fftfreq = linspace_or(call, "input_fftfreq", fallback.input_fftfreq),
+            .output_fftfreq = linspace_or(call, "output_fftfreq", fallback.output_fftfreq),
+            .average = not call.spec["average"] or call.spec["average"].as<bool>(),
+        };
+        const auto want_weights = call.spec["output"] and call.spec["output"].as<std::string>() == "weights";
+        const auto input = call.read<f32>(0, shape.rfft());
+        if (call.rank() == 3) {
+            execute_on(call, input, [&](const auto& x) {
+                auto output = noa::empty<f32, 2>({shape[0], n_shells}, call.options);
+                // noa zeroes the weights only when it averages: without that they keep what the buffer held.
+                auto weights = noa::zeros<f32, 2>({shape[0], n_shells}, call.options);
+                nx::rotational_average<"h2h">(x, shape, output, weights, options);
+                return want_weights ? weights : output;
+            });
+        } else {
+            execute_on(call, input, [&](const auto& x) {
+                auto output = noa::empty<f32, 3>({shape[0], 1, n_shells}, call.options);
+                auto weights = noa::zeros<f32, 3>({shape[0], 1, n_shells}, call.options);
+                nx::rotational_average<"h2h">(x, shape, output, weights, options);
+                return want_weights ? weights : output;
+            });
+        }
+    }
+
     // Writes one integer per line: the fast size of each requested size.
     void fft_next_fast_size(const Call& call) {
         for (const auto size: call.spec["sizes"].as<std::vector<isize>>())
@@ -390,6 +578,15 @@ namespace {
         if (op == "signal.standardize_ifft") return signal_standardize_ifft(call);
         if (op == "xform.cubic_bspline_prefilter") return xform_cubic_bspline_prefilter(call);
         if (op == "xform.transform") return xform_transform(call);
+        if (op == "signal.convolve") return signal_convolve(call);
+        if (op == "signal.cross_correlation_map") return signal_cross_correlation_map(call);
+        if (op == "signal.cross_correlation_peak")
+            return call.rank() == 3 ? signal_cross_correlation_peak<3>(call) : signal_cross_correlation_peak<2>(call);
+        if (op == "xform.cartesian2polar") return xform_polar(call, 0);
+        if (op == "xform.polar2cartesian") return xform_polar(call, 1);
+        if (op == "xform.transform_spectrum") return xform_transform_spectrum(call);
+        if (op == "xform.spectrum2polar") return xform_spectrum2polar(call);
+        if (op == "xform.rotational_average") return xform_rotational_average(call);
         throw std::runtime_error("unknown op: " + op);
     }
 }

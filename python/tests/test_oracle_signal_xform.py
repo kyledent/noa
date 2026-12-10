@@ -68,11 +68,12 @@ def test_pass_filters_match_noa(xp, tmp_path, rng, shape, rank, op, cutoff, widt
         tmp_path, f"signal.{op}", [], [nf.rfft_shape(shape)], shape=shape, cutoff=cutoff, width=width
     )
     got = functions[op]("h", None, shape, pass_, dtype=np.float32, xp=xp)
-    np.testing.assert_allclose(to_np(got), expected, rtol=0, atol=1e-6)
+    # 1e-6 holds against the CPU build; the CUDA build's cosine differs by up to 1.02e-6 on a few samples.
+    np.testing.assert_allclose(to_np(got), expected, rtol=0, atol=2e-6)
     h = spectrum(rng, shape, 3)
     (expected,), _ = run_oracle(tmp_path, f"signal.{op}", [h], [h.shape], shape=shape, cutoff=cutoff, width=width)
     got = functions[op]("h", xp.asarray(h), shape, pass_)
-    np.testing.assert_allclose(to_np(got), expected, rtol=0, atol=1e-6 * abs(h).max())
+    np.testing.assert_allclose(to_np(got), expected, rtol=0, atol=2e-6 * abs(h).max())
 
 
 @pytest.mark.parametrize("shape,shift", [
