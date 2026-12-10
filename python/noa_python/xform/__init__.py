@@ -7,7 +7,8 @@ Sub-modules: ``geometry`` (matrices), ``euler`` (Euler angles), ``interpolation`
 real-space interpolators), ``prefilter`` (cubic B-spline prefilter) and ``transform``
 (``transform_2d``, ``transform_3d``), ``quaternion``, ``polar``, ``interpolation_spectrum``,
 ``transform_spectrum``, ``polar_spectrum``, ``rotational_average``, ``symmetry``,
-``fourier_interpolation_correction`` and ``fourier_project``. Their functions are re-exported here under noa's names,
+``fourier_interpolation_correction``, ``fourier_project``, ``project`` and ``draw``
+(``xform.draw`` is the sub-module; its generic ``draw`` function is ``xform.draw.draw``). Their functions are re-exported here under noa's names,
 except the generic ``transform.transform`` and ``transform_spectrum.transform_spectrum``, which
 would hide the sub-modules of those names. ``xform.rotational_average`` is the function; reach
 that module with ``importlib.import_module``. Quaternions stay in ``xform.quaternion``, and the
@@ -16,6 +17,19 @@ coordinate helpers of the polar transforms in ``xform.polar``.
 Matrices and vectors are in ``(z, y, x)`` order. A transform takes the *inverse* matrix: it
 maps output coordinates to input coordinates.
 """
+from .draw import (  # noqa: F401
+    Cylinder,
+    DrawCylinder,
+    DrawEllipse,
+    DrawRectangle,
+    DrawSphere,
+    Ellipse,
+    Rectangle,
+    Sphere,
+    draw_2d,
+    draw_3d,
+    draw_at,
+)
 from .euler import euler2matrix, matrix2euler  # noqa: F401
 from .geometry import (  # noqa: F401
     affine,
@@ -45,6 +59,12 @@ from .prefilter import (  # noqa: F401
     cubic_bspline_prefilter_1d,
     cubic_bspline_prefilter_2d,
     cubic_bspline_prefilter_3d,
+)
+from .project import (  # noqa: F401
+    backward_and_forward_project_3d,
+    backward_project_3d,
+    forward_project_3d,
+    forward_projection_window_size,
 )
 from . import quaternion  # noqa: F401  (its functions share names with others: use xform.quaternion.multiply)
 from .interpolation_spectrum import (  # noqa: F401
