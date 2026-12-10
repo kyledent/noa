@@ -37,7 +37,7 @@ TEST_CASE("xform:: correct Fourier interpolation", "[.]") {
     noa::write_image(ra, "~/tmp/noa/ra.mrc");
 }
 
-TEMPLATE_TEST_CASE("xform::fourier_interpolation_correction, default center", "", f32, f64) {
+TEMPLATE_TEST_CASE("xform::fourier_interpolation_correction, default center", "", noa::types::f32, noa::types::f64) {
     // The default center (N//2) used to be lost for f32: the f64 sentinel was cast to f32 before the comparison.
     using namespace noa::types;
     namespace nx = noa::xform;
