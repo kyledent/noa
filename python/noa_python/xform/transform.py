@@ -28,12 +28,16 @@ smoothed. (noa's ``Texture`` prefilters by default; textures are not ported.)
 """
 from __future__ import annotations
 
+import math
 from typing import Sequence
 
 import numpy as np
 
 from ..backend import array_namespace, is_cupy
 from .interpolation import Border, Interp, interpolate
+
+#: Output elements (batches included) transformed at a time. Bounds the temporaries of the interpolation.
+_BLOCK_ELEMENTS = 1 << 20
 
 
 def _matrix_elements(xp, matrices, rank: int):
@@ -136,22 +140,45 @@ def transform(
         shape = [1] * rank
         shape[axis] = size
         axes.append(xp.arange(size, dtype=coord_dtype).reshape(shape))
-    components = []
-    for r in range(rank):
-        acc = element(r, 0) * axes[0]
-        for c in range(1, rank):
-            acc = acc + element(r, c) * axes[c]
-        acc = acc + element(r, rank)
-        components.append(xp.broadcast_to(acc, matrix_batch + output_shape))
-    coordinates = xp.stack(components, axis=-1)  # (Bm.., [Do,] Ho, Wo, R)
 
-    if not matrix_batch:
-        return interpolate(input, coordinates, interp, border, cvalue)
-    # One matrix per batch element: align the two sets of batch axes on the right.
-    n_batch = max(first, len(matrix_batch))
-    input = input.reshape((1,) * (n_batch - first) + tuple(input.shape))
-    coordinates = coordinates.reshape((1,) * (n_batch - len(matrix_batch)) + tuple(coordinates.shape))
-    return interpolate(input, coordinates, interp, border, cvalue, per_batch=True)
+    per_batch = bool(matrix_batch)
+    if per_batch:  # one matrix per batch element: align the two sets of batch axes on the right
+        n_batch = max(first, len(matrix_batch))
+        input = input.reshape((1,) * (n_batch - first) + tuple(input.shape))
+
+    def slab(start: int, stop: int):
+        """The output elements ``start:stop`` along the first transformed axis."""
+        slab_axes = [axes[0][start:stop]] + axes[1:]
+        slab_shape = (stop - start,) + output_shape[1:]
+        components = []
+        for r in range(rank):
+            acc = element(r, 0) * slab_axes[0]
+            for c in range(1, rank):
+                acc = acc + element(r, c) * slab_axes[c]
+            acc = acc + element(r, rank)
+            components.append(xp.broadcast_to(acc, matrix_batch + slab_shape))
+        coordinates = xp.stack(components, axis=-1)  # (Bm.., [Do,] Ho, Wo, R)
+        if not per_batch:
+            return interpolate(input, coordinates, interp, border, cvalue)
+        coordinates = coordinates.reshape((1,) * (n_batch - len(matrix_batch)) + tuple(coordinates.shape))
+        return interpolate(input, coordinates, interp, border, cvalue, per_batch=True)
+
+    # The coordinates and the interpolation window of a whole volume take hundreds of bytes per element:
+    # work on slabs of the output and keep the temporaries to those of one slab.
+    n_batches = max(math.prod(input.shape[: input.ndim - rank]), math.prod(matrix_batch), 1)
+    per_step = n_batches * math.prod(output_shape[1:])
+    step = max(1, _BLOCK_ELEMENTS // per_step)
+    if step >= output_shape[0]:
+        return slab(0, output_shape[0])
+    output = None
+    for start in range(0, output_shape[0], step):
+        stop = min(start + step, output_shape[0])
+        part = slab(start, stop)
+        if output is None:
+            batch_shape = tuple(part.shape[: part.ndim - rank])
+            output = xp.empty(batch_shape + output_shape, dtype=part.dtype)
+        output[(Ellipsis, slice(start, stop)) + (slice(None),) * (rank - 1)] = part
+    return output
 
 
 def transform_2d(
