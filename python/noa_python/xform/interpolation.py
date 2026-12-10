@@ -483,6 +483,17 @@ def _interpolate(input, coordinates, interp=Interp.LINEAR, border=Border.ZERO, c
     finite = border in (Border.ZERO, Border.VALUE)
     fill = input.dtype.type(cvalue) if border is Border.VALUE else input.dtype.type(0)
 
+    if xp is not np:  # one kernel launch, the same operations in the same order
+        from ._interpolate_gpu import interpolate_gpu
+
+        coordinate_batch = tuple(coordinates.shape[:first]) if per_batch else ()
+        which = xp.arange(int(np.prod(coordinate_batch, dtype=np.int64)), dtype=xp.int64)
+        which = xp.broadcast_to(which.reshape(coordinate_batch), out_batch)
+        return interpolate_gpu(
+            xp, input, coordinates, interp, border, fill, real,
+            _batch_offsets(xp, in_batch, out_batch, n_spatial), which, points, n,
+        )
+
     if interp is Interp.NEAREST:
         rounded = _round_half_away(xp, coordinates).astype(xp.int64)
         linear_index, valid = offsets, None
