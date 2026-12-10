@@ -40,8 +40,6 @@ What differs from the C++ (see also the README of the package):
   quaternions are not ported.
 - Batch axes of size 1 of the inputs are broadcast to those of the output, and the matrices are
   broadcast to ``(B.., N)``; anything else is refused (noa does not check and reads out of bounds).
-- ``rasterize_central_slices_3d`` discards what falls beyond the last stored column of the
-  volume (see its docstring); noa writes it one element further in memory.
 - An Ewald-sphere radius with exactly one zero component raises ``NotImplementedError`` (in noa
   it makes the curvature infinite).
 """
@@ -387,11 +385,7 @@ def rasterize_central_slices_3d(
       ``k + n`` for a negative ``k``, so ``+n / 2`` (even ``n``) is stored at Nyquist, and
       what spills over an edge wraps onto the other end of the axis (for an odd ``n``,
       ``(n + 1) / 2`` lands on ``-(n - 1) / 2``). The two layouts therefore differ at the edges.
-    - **Last column: a difference from noa.** noa tests the column index against the logical
-      width, not against the ``W // 2 + 1`` stored columns, and writes what passes one element
-      further in memory (the first column of the next row). With the default cutoff that is one
-      column past the end; its weight is zero for an even width at Nyquist and non-zero for an odd
-      width. This port discards these contributions.
+    - **Last column.** What falls beyond the ``W // 2 + 1`` stored columns is discarded, as in noa.
     - Values are accumulated in the precision of the data, one element at a time on NumPy.
     """
     layout = _half_layout(layout)

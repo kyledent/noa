@@ -363,7 +363,8 @@ def test_mrc_dtype_round_trip(mrc, tmp_path, rng, dtype, encoding, mode):
     a = noise(rng, (3, 4, 5, 6), dtype)
     path = tmp_path / "a.mrc"
     nio.write_image(a, path)
-    assert raw_header(path) == noa_mrc_header(a.shape, mode)
+    imod = (IMOD_STAMP, 1) if encoding == "i8" else (0, 0)  # signed bytes carry IMOD's flag
+    assert raw_header(path) == noa_mrc_header(a.shape, mode, imod=imod)
     assert os.path.getsize(path) == 1024 + a.size * nio.numpy_dtype(encoding).itemsize
 
     file = nio.ImageFile(path)
@@ -543,25 +544,28 @@ def test_mrc_complex_and_real_do_not_mix(mrc, tmp_path, rng):
     assert nio.read_image(tmp_path / "c.mrc", np.complex128).data.dtype == np.complex128
 
 
-def test_mrc_uint8_is_written_as_noa_writes_it(mrc, tmp_path):
-    """noa marks u8 with the IMOD stamp and flags 0, and its reader then takes the file for i8."""
+def test_mrc_bytes_round_trip_with_their_sign(mrc, tmp_path):
+    """Mode 0 holds both: the IMOD stamp is written, and bit 1 of the IMOD flags says "signed"."""
     path = tmp_path / "a.mrc"
-    low = np.arange(0, 128, dtype=np.uint8).reshape(8, 16)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
-        nio.write_image(low, path)  # no warning: every value survives
-    assert raw_header(path) == noa_mrc_header((1, 1, 8, 16), 0, imod=(IMOD_STAMP, 0))
-    assert nio.ImageFile(path).dtype == "i8"
-    assert np.array_equal(nio.read_image(path, np.uint8).data.ravel(), low.ravel())
-
     high = np.arange(0, 256, dtype=np.uint8).reshape(16, 16)
-    with pytest.warns(RuntimeWarning, match="int8"):
-        nio.write_image(high, path, backup=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        nio.write_image(high, path)
+    assert raw_header(path) == noa_mrc_header((1, 1, 16, 16), 0, imod=(IMOD_STAMP, 0))
     with open(path, "rb") as f:
         f.seek(1024)
-        assert f.read() == high.tobytes()  # the bytes are in the file
-    assert nio.read_image(path, None).data.ravel().tolist() == [v if v < 128 else v - 256 for v in range(256)]
-    assert nio.read_image(path, np.float32).data.ravel()[200] == -56.0
+        assert f.read() == high.tobytes()
+    assert nio.ImageFile(path).dtype == "u8"
+    out = nio.read_image(path, None).data
+    assert out.dtype == np.uint8 and np.array_equal(out.ravel(), high.ravel())
+    assert nio.read_image(path, np.float32).data.ravel()[200] == 200.0
+
+    signed = np.arange(-128, 128, dtype=np.int8).reshape(16, 16)
+    nio.write_image(signed, path, backup=False)
+    assert raw_header(path) == noa_mrc_header((1, 1, 16, 16), 0, imod=(IMOD_STAMP, 1))
+    assert nio.ImageFile(path).dtype == "i8"
+    out = nio.read_image(path, None).data
+    assert out.dtype == np.int8 and np.array_equal(out.ravel(), signed.ravel())
 
 
 # ----------------------------------------------------------------------------------------------
@@ -569,8 +573,8 @@ def test_mrc_uint8_is_written_as_noa_writes_it(mrc, tmp_path):
 # ----------------------------------------------------------------------------------------------
 def test_mrc_read_mode_0_signedness(mrc, tmp_path):
     payload = bytes(range(256))
-    for imod, encoding in (((0, 0), "i8"), ((IMOD_STAMP, 0), "i8"), ((IMOD_STAMP, 1), "u8"), ((IMOD_STAMP, 3), "u8"),
-                           ((7, 1), "i8")):
+    for imod, encoding in (((0, 0), "i8"), ((IMOD_STAMP, 0), "u8"), ((IMOD_STAMP, 1), "i8"), ((IMOD_STAMP, 3), "i8"),
+                           ((IMOD_STAMP, 2), "u8"), ((7, 0), "i8"), ((7, 1), "i8")):
         path = tmp_path / "a.mrc"
         write_raw_mrc(path, payload, (16, 16, 1), 0, imod=imod)
         file = nio.ImageFile(path)

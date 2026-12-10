@@ -301,8 +301,7 @@ def test_refusals(xp):
 
 @pytest.mark.parametrize("border", ["clamp", "periodic", "mirror", "value", "nothing"])
 def test_other_borders_are_refused(xp, border):
-    # Pins a finding about MedianFilter.hpp: with such a border noa returns without writing its
-    # output and without the error its last line means to raise. The port refuses instead.
+    # As noa: only ZERO and REFLECT are implemented.
     with pytest.raises(NotImplementedError, match="border"):
         mf.median_filter(xp.zeros((4, 6), dtype=np.float32), 3, rank=2, border=border)
 

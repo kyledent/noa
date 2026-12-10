@@ -18,14 +18,8 @@ The correction can be applied to the interpolated output, or to the input before
 transformed and interpolated. Only these three methods (and their ``_FAST`` variants) are
 supported, as in noa.
 
-The coordinates and the response are computed in the precision of the array, as in noa.
-
-Inherited from the C++ (see the test that pins it): the default centre is recognised by
-comparing the centre, *after* its cast to the precision of the array, with the largest value of
-that precision, while the default is the largest double. For float32 arrays the comparison
-never holds, so the documented default (``n // 2``) is not applied there: the cast is out of
-range. ``center=None`` with a float32 array therefore raises ``NotImplementedError``; pass the
-centre explicitly. float64 arrays have the documented default.
+The coordinates and the response are computed in the precision of the array, as in noa. The
+default centre is ``n // 2`` along each axis.
 """
 from __future__ import annotations
 
@@ -99,11 +93,6 @@ def fourier_interpolation_correction(
     sizes = [int(s) for s in input.shape[first:]]
 
     if center is None:
-        if dtype == np.float32:
-            raise NotImplementedError(
-                "noa does not apply the default centre to float32 arrays (the largest double is "
-                "cast to float32 before it is compared); pass center= explicitly"
-            )
         centers = [dtype.type(s // 2) for s in sizes]
     else:
         centers = [dtype.type(c) for c in np.asarray(center, dtype=np.float64).reshape(-1)]

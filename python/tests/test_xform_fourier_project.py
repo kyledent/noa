@@ -146,8 +146,8 @@ def ref_read(half, shape, is_centred, frequency):
 
 def ref_rasterize(layout, slices, weights, slice_shape, volume_shape, scaling, rotation, cutoff=0.5,
                   target=None, ews=None):
-    """FourierInsertRasterize. Returns the volume, its weights, and the summed kernel weight noa
-    would write beyond the last stored column (its test is against the logical width)."""
+    """FourierInsertRasterize. Returns the volume, its weights, and the summed kernel weight
+    that falls beyond the last stored column, which is discarded."""
     slices_centred, volume_centred = centred(layout)
     count, height, width = slice_shape
     depth, height_v, width_v = volume_shape

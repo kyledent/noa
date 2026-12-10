@@ -311,7 +311,8 @@ def _mrc_read_header(path: str) -> ImageFileHeader:
         raise ValueError(f"{path}: the extended header size should be positive, got {extended}")
 
     if mode == 0:
-        dtype = "u8" if (imod_stamp == _IMOD_STAMP and imod_flags & 1) else "i8"
+        # IMOD: with the stamp, bit 1 of the flags says the bytes are signed. Without it, MRC2014: signed.
+        dtype = "u8" if (imod_stamp == _IMOD_STAMP and not imod_flags & 1) else "i8"
     elif mode in (1, 2, 3, 4, 6, 12):
         dtype = {1: "i16", 2: "f32", 3: "ci16", 4: "c32", 6: "u16", 12: "f16"}[mode]
     elif mode == 101:
@@ -382,9 +383,9 @@ def _mrc_write(path: str, data: np.ndarray, encoding: str, spacing, stats: Image
             hd.exttyp = b"SERI"
             hd.map = b"MAP "
             hd.machst = [68, 68, 0, 0] if sys.byteorder == "little" else [17, 17, 0, 0]
-            if encoding == "u8":
-                # noa sets the IMOD stamp and leaves the flags at 0 (ImageFile.cpp, `imod_flags &= 1`).
-                raw[152:160] = np.array([_IMOD_STAMP, 0], dtype="=i4").view(np.uint8)
+            if encoding in ("u8", "i8"):
+                # As noa: the IMOD stamp, and bit 1 of the IMOD flags set when the bytes are signed.
+                raw[152:160] = np.array([_IMOD_STAMP, int(encoding == "i8")], dtype="=i4").view(np.uint8)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -601,9 +602,8 @@ def write_image(array, path, *, rank: int = 0, spacing=(0.0, 0.0, 0.0), dtype=No
 
     A CuPy array is copied to the host here.
 
-    .. warning:: uint8 data in an MRC file is written exactly as noa writes it and is then read
-       back, by noa and by this module, as *int8*: values above 127 come back negative. A
-       ``RuntimeWarning`` says so when it happens.
+    uint8 and int8 data both go to MRC mode 0, told apart as IMOD does: the IMOD stamp is written and
+    bit 1 of the IMOD flags is set for signed bytes. A mode 0 file without the stamp is read as int8.
     """
     path = os.fspath(path)
     extension = os.path.splitext(path)[1]
@@ -639,11 +639,6 @@ def write_image(array, path, *, rank: int = 0, spacing=(0.0, 0.0, 0.0), dtype=No
         raise ValueError(f"TIFF files do not support 3d volumes, but got BDHW shape {shape}")
 
     data = _convert(array.reshape(shape), numpy_dtype(encoding), clamp)  # refuses u4, ci16, c16
-    if is_mrc and encoding == "u8" and data.size and int(data.max()) > 127:
-        warnings.warn("uint8 values above 127 in an MRC file are read back as negative int8 values by "
-                      "noa and by noa_python.io (the file is marked the way noa marks it)", RuntimeWarning,
-                      stacklevel=2)
-
     if os.path.isfile(path):
         if backup:
             os.replace(path, path + "~")

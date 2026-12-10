@@ -76,15 +76,13 @@ def test_float64_default_centre_is_n_floor_2(xp, rng):
     assert abs(to_np(middle) - to_np(got)).max() > 0.05
 
 
-def test_pinned_float32_default_centre_is_not_implemented(xp):
-    # FourierInterpolationCorrection.hpp: the default centre, the largest double, is cast to the
-    # coordinate type (float32 for float32 arrays, out of range) before it is compared with the
-    # largest float32, so the n // 2 default is never applied to float32 arrays.
-    data = xp.ones((4, 4), dtype=np.float32)
-    with pytest.raises(NotImplementedError):
-        nc.fourier_interpolation_correction_2d(data, interp="LINEAR")
-    got = nc.fourier_interpolation_correction_2d(data, interp="LINEAR", center=(2, 2))
-    assert got.dtype == np.float32 and np.isfinite(to_np(got)).all()
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_default_centre_is_half_the_size(xp, dtype):
+    data = xp.ones((4, 6), dtype=dtype)
+    default = nc.fourier_interpolation_correction_2d(data, interp="LINEAR")
+    explicit = nc.fourier_interpolation_correction_2d(data, interp="LINEAR", center=(2, 3))
+    assert default.dtype == dtype and np.isfinite(to_np(default)).all()
+    np.testing.assert_array_equal(to_np(default), to_np(explicit))
 
 
 def test_center_and_shape_options(xp, rng):
