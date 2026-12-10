@@ -468,7 +468,12 @@ def interpolate(input, coordinates, interp=Interp.LINEAR, border=Border.ZERO, cv
             total = term if total is None else total + term
         return total
 
-    out = accumulate(0, offsets, None)
+    try:
+        out = accumulate(0, offsets, None)
+    finally:
+        # A function that calls itself is a reference cycle with its own closure: clear the name so that the
+        # taps and weights it holds are freed on return, not when the cyclic collector next runs.
+        accumulate = None
     return xp.asarray(out).astype(input.dtype, copy=False)
 
 

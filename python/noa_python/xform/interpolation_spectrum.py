@@ -326,7 +326,10 @@ def interpolate_spectrum(
             total = term if total is None else total + term
         return total
 
-    out = accumulate(0, offsets, None, offsets, None)
+    try:
+        out = accumulate(0, offsets, None, offsets, None)
+    finally:
+        accumulate = None  # break the cycle between the function and its closure (see interpolation.interpolate)
     if flip_early:
         out = conjugate_where(early, out)
     return xp.asarray(out).astype(input.dtype, copy=False)
