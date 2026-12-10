@@ -54,6 +54,7 @@ TEST_CASE("io::ImageFile - MRC: real dtype", "[asset]") {
         // Reading the file and check that it matches.
         auto file_to_read = MrcFile(file1, {.read = true});
         REQUIRE(file_to_read.shape() == shape);
+        REQUIRE(file_to_read.dtype() == dtype); // u8 used to read back as i8
         REQUIRE(file_to_read.spacing().as<f32>() == spacing.as<f32>());
         REQUIRE((file_to_read.stats().min == -1. and file_to_read.stats().max == 1.));
 

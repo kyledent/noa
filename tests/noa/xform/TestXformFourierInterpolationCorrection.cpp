@@ -36,3 +36,24 @@ TEST_CASE("xform:: correct Fourier interpolation", "[.]") {
     nx::rotational_average<"fc2h">(output, output.shape(), ra, {});
     noa::write_image(ra, "~/tmp/noa/ra.mrc");
 }
+
+TEMPLATE_TEST_CASE("xform::fourier_interpolation_correction, default center", "", noa::types::f32, noa::types::f64) {
+    // The default center (N//2) used to be lost for f32: the f64 sentinel was cast to f32 before the comparison.
+    using namespace noa::types;
+    namespace nx = noa::xform;
+    const auto shape = Shape<isize, 2>{16, 12};
+    const auto input = noa::random<TestType, 2>(noa::Uniform<TestType>{1, 2}, shape);
+    const auto output0 = noa::empty_like(input);
+    const auto output1 = noa::empty_like(input);
+    nx::fourier_interpolation_correction<2>(input, output0, {.interp = nx::Interp::LINEAR});
+    nx::fourier_interpolation_correction<2>(input, output1, {
+        .interp = nx::Interp::LINEAR, .center = Vec<f64, 2>{8, 6}});
+    const auto span0 = output0.span();
+    const auto span1 = output1.span();
+    for (isize y{}; y < shape[0]; ++y) {
+        for (isize x{}; x < shape[1]; ++x) {
+            REQUIRE(std::isfinite(span0(y, x)));
+            REQUIRE(span0(y, x) == span1(y, x));
+        }
+    }
+}

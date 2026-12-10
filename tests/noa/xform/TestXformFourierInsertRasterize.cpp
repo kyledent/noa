@@ -153,3 +153,31 @@ TEMPLATE_TEST_CASE("xform::rasterize_central_slices_3d, weights", "", f32, f64) 
         REQUIRE(test::allclose_abs_safe(grid_fft0, grid_fft1, 5e-5));
     }
 }
+
+TEST_CASE("xform::rasterize_central_slices_3d, stays within the stored columns") {
+    // A contribution at x > W/2 used to land in the first column of the next row (or past the buffer on the
+    // last row). Spread the slice's last column to x = 3*9/7 = 3.86 with a wider target shape: the part at
+    // x = 4 is outside the stored 7/2+1 = 4 columns and must be dropped, leaving the x = 0 plane untouched.
+    constexpr auto slice_shape = Shape3{1, 7, 7};
+    constexpr auto volume_shape = Shape3{7, 7, 7};
+    const auto slice = noa::zeros<f32>(slice_shape.rfft());
+    const auto slice_span = slice.span();
+    for (isize y{}; y < slice_shape[1]; ++y)
+        slice_span(0, y, 3) = 1;
+    const auto volume = noa::zeros<f32>(volume_shape.rfft());
+    nx::rasterize_central_slices_3d<"h2h">(
+        slice, {}, slice_shape, volume, {}, volume_shape,
+        {}, Mat33<f32>::eye(1), {.fftfreq_cutoff = 1, .target_shape = Shape3{7, 7, 9}});
+
+    const auto volume_span = volume.span();
+    f64 x0_plane{}, total{};
+    for (isize z{}; z < volume_shape[0]; ++z) {
+        for (isize y{}; y < volume_shape[1]; ++y) {
+            x0_plane += std::abs(volume_span(z, y, 0));
+            for (isize x{}; x < volume_shape[2] / 2 + 1; ++x)
+                total += std::abs(volume_span(z, y, x));
+        }
+    }
+    REQUIRE(total > 0);
+    REQUIRE(x0_plane == 0);
+}

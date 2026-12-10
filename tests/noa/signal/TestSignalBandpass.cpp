@@ -53,7 +53,6 @@ TEST_CASE("signal::lowpass()", "[asset]") {
             // Test saving the mask.
             const Array filter_result = noa::empty<f32>(shape.rfft(), options);
             noa::signal::lowpass_3d<"h2h">({}, filter_result, shape, {cutoff, width});
-            noa::write_image(filter_result, path_base / "test.mrc");
             REQUIRE(test::allclose_abs(filter_expected, filter_result, 1e-6));
 
             // Test on-the-fly, in-place.
