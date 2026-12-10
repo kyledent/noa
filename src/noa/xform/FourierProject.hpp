@@ -323,9 +323,10 @@ namespace noa::xform::details {
                         const Index idx_v = frequency2index<IS_VOLUME_CENTERED>(base0[1] + v, m_grid_shape[1]);
                         const Index idx_u = base0[2] + u;
 
+                        // The grid is an rfft: only the first W/2+1 columns are stored.
                         if (idx_w >= 0 and idx_w < m_grid_shape[0] and
                             idx_v >= 0 and idx_v < m_grid_shape[1] and
-                            idx_u >= 0 and idx_u < m_grid_shape[2]) {
+                            idx_u >= 0 and idx_u < m_grid_shape[2] / 2 + 1) {
                             const auto fraction = kernel[w][v][u];
                             ch_grid.atomic_add(
                                 value * static_cast<output_real_type>(fraction),
