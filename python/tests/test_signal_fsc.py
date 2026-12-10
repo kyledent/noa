@@ -247,7 +247,8 @@ def test_anisotropic_matches_the_full_spectrum(xp, rng, shape, rank, cones, layo
     assert np.abs(ref[..., 0, :] - ref[..., 1, :]).max() > 1e-3
     # Directions given as nested Python lists are accepted too.
     listed = fsc.fsc_anisotropic(layout, lhs, rhs, shape, cones, aperture, rank=rank)
-    np.testing.assert_array_equal(to_np(listed), to_np(out))
+    # Sums on a GPU are not ordered the same from one call to the next: equal to a few float64 steps.
+    np.testing.assert_allclose(to_np(listed), to_np(out), rtol=0, atol=1e-14)
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)
@@ -313,7 +314,7 @@ def test_identical_opposite_and_rotated_inputs(xp, rng, shape, rank, layout, dty
     np.testing.assert_allclose(same, 1.0, rtol=0, atol=tol)
     # The very same array is accepted too (noa refuses overlapping inputs).
     aliased = to_np(fsc.fsc_isotropic(layout, spectrum, spectrum, shape, rank=rank))
-    np.testing.assert_array_equal(aliased, same)
+    np.testing.assert_allclose(aliased, same, rtol=0, atol=1e-14)
     opposite = to_np(fsc.fsc_isotropic(layout, spectrum, -spectrum, shape, rank=rank))
     np.testing.assert_allclose(opposite, -1.0, rtol=0, atol=tol)
     # A global phase of 60 degrees on one side: cos(60 degrees) in every shell.

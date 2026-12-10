@@ -34,6 +34,7 @@ def test_result_does_not_depend_on_the_slab_size(xp, rng, monkeypatch, shape, ba
     if batched_matrices:
         matrix = np.stack([matrix] * shape[0])
         matrix[1:, :, -1] += 0.5
+    matrix = xp.asarray(matrix) if batched_matrices else matrix
     function = nx.transform_2d if rank == 2 else nx.transform_3d
     monkeypatch.setattr(transform_module, "_BLOCK_ELEMENTS", 1 << 40)
     whole = to_np(function(x, matrix, interp=interp, border="mirror"))
