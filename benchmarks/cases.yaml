@@ -12,10 +12,10 @@ sizes:
   2d: [[1, 1, 256, 256], [1, 1, 1024, 1024], [1, 1, 4096, 4096]]
   3d: [[1, 64, 64, 64], [1, 128, 128, 128], [1, 256, 256, 256], [1, 512, 512, 512]]
   2d_batch: [[16, 1, 512, 512]]
-  # noa-python's transforms gather every interpolation tap at once: ~1.8 KB/voxel (linear) to ~12 KB/voxel
-  # (cubic B-spline) on the CPU, so 256^3 needs ~30-200 GB and 512^3 more than ws592 has. Cap 3-D xform here.
-  3d_xform: [[1, 64, 64, 64], [1, 128, 128, 128]]
-  2d_xform: [[1, 1, 256, 256], [1, 1, 1024, 1024]]   # 4096^2 x 64 taps (lanczos8) is the same problem
+  # Transforms: memory is bounded since noa-python 48d66835 (blocks of 2^20 output elements). 512^3 stays out for
+  # time, not memory: the NumPy cubic B-spline at that size takes minutes per call.
+  3d_xform: [[1, 64, 64, 64], [1, 128, 128, 128], [1, 256, 256, 256]]
+  2d_xform: [[1, 1, 256, 256], [1, 1, 1024, 1024], [1, 1, 4096, 4096]]
 
 cases:
   # ---- fft ----
