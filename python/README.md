@@ -15,6 +15,7 @@ and `../LICENSE`. Code that links or imports noa-python is bound by the GPL.
 ```bash
 pip install ./python            # NumPy + SciPy
 pip install "./python[gpu]"     # adds CuPy (CUDA 12)
+pip install "./python[io]"      # adds mrcfile and tifffile for noa_python.io
 ```
 
 ## Conventions
@@ -63,6 +64,8 @@ the fixes carried on this fork. Rows that were dropped keep their number retired
 | D28 | `xform.rasterize_central_slices_3d` | Contributions beyond the last stored column (`x > W // 2`) are discarded; `(N, H, W)` slices and one volume only. | noa tests the column against the logical width and writes into the next row. |
 | D29 | `xform.*_central_slices_3d` | An Ewald radius with exactly one zero component raises. | noa turns the zero into an infinite curvature. |
 | D30 | `signal.fsc_isotropic`, `signal.fsc_anisotropic` | Not a reproduction of `FSC.hpp`. Computes the FSC over the full spectrum from half spectra: shells from the logical shape (`min(spatial) // 2 + 1`), ranks 1 to 3, stored elements weighted by their Friedel multiplicity, cones keep the elements inside them and compare normalised directions with signed frequency vectors (zero frequency in every cone), relative denominator guard (zero-power shell = 0, scale-invariant), float64 sums and frequencies. | `FSC.hpp` is excluded from noa's build, does not compile and has no test; as written it writes out of bounds, collapses images into shell 0, inverts the cone test, builds directions from array indices, has an absolute 1e-6 floor and no Friedel weighting. |
+| D31 | `io` | The formats are read and written by `mrcfile` and `tifffile`; the MRC header bytes are noa's. An MRC file must carry the `MAP` identifier. `u4`, `ci16` and `c16` data raise; slice-wise access, `BinaryFile` and `TextFile` are not ported. "Not set" statistics are `None`. A `uint8` MRC write with values above 127 warns: noa reads such a file back as `int8`. | noa checks only the machine stamp and file size; it uses sentinel values; its `uint8` flag is never set. |
+| D32 | `io`, TIFF | A resolution with unit "none" is spacing 0; complex data is written with the bit depth noa's reader expects. | noa reads the resolution before testing the unit, and writes complex TIFFs its own reader mistypes. |
 | D13 | `xform.transform_2d/3d`, `xform.cubic_bspline_prefilter` | No output argument; `output_shape=` gives the output window (default: the input's). Batch axes of the input and of the matrices broadcast. A single matrix may be a NumPy array with a CuPy input: it is a parameter, like noa's `Mat` passed by value. | Functions return new arrays. |
 | D14 | `xform.interpolate` | One function over arrays of coordinates `(.., N)` in `(z, y, x)` order, in place of noa's per-element `Interpolator`. | Array expressions. |
 | D15 | `xform.Interp.*_FAST` | Same as the plain methods. GPU texture hardware (8-bit weights) is not used or emulated. | It is what noa does for arrays; noa uses textures only for `Texture` inputs. Against noa-CUDA with textures expect differences of 0.01 to 0.03 on data of order 1. |
@@ -105,7 +108,7 @@ Every test that takes the `xp` fixture runs once per backend. Three kinds of ref
 | `signal`: FSC | written afresh, not a reproduction (see D30); verified against a brute-force full-spectrum computation. CuPy path not yet run. |
 | `xform`: matrices (`scale`, `rotate`, `rotate_x/y/z`, `translate`, `affine`, `linear`), Euler angles (`euler2matrix`, `matrix2euler`), `Interp`, `Border`, real-space interpolation (nearest, linear, cubic, cubic B-spline, Lanczos 4/6/8), `cubic_bspline_prefilter`, `transform_2d/3d`; quaternions; `cartesian2polar`, `polar2cartesian`; spectrum interpolation, `transform_spectrum_2d/3d`, `spectrum2polar`; `rotational_average`, `equiphase_average`, `equiphase_rescale_1d`, `equiphase_rescale_and_average_1d` | ported; references 1, 2 and 4 (none for quaternions and the averages) |
 | `xform`: symmetry, shapes, Fourier insertion/extraction, projection, textures | not yet |
-| `io` | not yet (planned: `mrcfile`, `tifffile`) |
+| `io`: `read_image`, `write_image`, `ImageFile` (read-only), encodings | ported on `mrcfile`/`tifffile`. MRC is tested against struct-packed headers and the tests' own reader/writer. The TIFF path and the CuPy transfer have not been run yet. |
 
 ## Porting rules
 

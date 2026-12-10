@@ -46,7 +46,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install
         run: |
-          pip install "${{ matrix.numpy }}" "${{ matrix.scipy }}" pytest
+          pip install "${{ matrix.numpy }}" "${{ matrix.scipy }}" pytest mrcfile tifffile
           pip install --no-deps ./python
       - name: Test
         working-directory: python
