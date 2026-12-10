@@ -111,6 +111,22 @@ def set_threads(count: int | None) -> None:
     _threads = None if count is None else int(count)
 
 
+_SMALLEST_SPLIT = 1 << 14
+
+
+def block_elements(xp, total: int, largest: int) -> int:
+    """Number of elements per block for ``total`` elements of work.
+
+    ``largest`` bounds the temporaries of one block. On the CPU with several threads a request
+    of a few blocks is cut finer, into about one block per thread, so that every thread has
+    work; blocks do not go below 2**14 elements (or ``largest`` if that is smaller).
+    """
+    count = threads()
+    if xp is not np or count <= 1 or getattr(_local, "inside", False):
+        return largest
+    return max(min(largest, -(-int(total) // count)), min(largest, _SMALLEST_SPLIT))
+
+
 def for_each_block(xp, function, blocks) -> None:
     """Call ``function(block)`` for every block: on several threads on the CPU, in turn on a GPU.
 

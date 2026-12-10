@@ -88,3 +88,35 @@ def test_interpolate_does_not_depend_on_the_thread_count(rng, monkeypatch, resto
     backend.set_threads(6)
     several = nx.interpolate(x, coordinates, interp="cubic", border="mirror", per_batch=per_batch)
     np.testing.assert_array_equal(several, one)
+
+
+def test_a_small_request_is_cut_into_one_block_per_thread(restore_threads):
+    backend.set_threads(1)
+    assert backend.block_elements(np, 1 << 21, 1 << 20) == 1 << 20
+    backend.set_threads(12)
+    assert backend.block_elements(np, 1 << 21, 1 << 20) == -(-(1 << 21) // 12)  # 12 blocks, not 2
+    assert backend.block_elements(np, 1 << 30, 1 << 20) == 1 << 20  # never more than the bound
+    assert backend.block_elements(np, 1 << 16, 1 << 20) == 1 << 14  # nor finer than 2**14
+    assert backend.block_elements(np, 1 << 16, 1 << 10) == 1 << 10  # a smaller bound wins
+    seen = []
+    backend.for_each_block(np, lambda _: seen.append(backend.block_elements(np, 1 << 21, 1 << 20)), range(2))
+    assert seen == [1 << 20, 1 << 20]  # inside a block: no finer cut
+
+
+def test_a_transform_of_two_blocks_uses_every_thread(rng, monkeypatch, restore_threads):
+    calls = []
+    original = backend.for_each_block
+
+    def counting(xp, function, blocks):
+        blocks = list(blocks)
+        calls.append(len(blocks))
+        return original(xp, function, blocks)
+
+    monkeypatch.setattr(transform_module, "for_each_block", counting)
+    x = rng.normal(size=(128, 128, 128)).astype(np.float32)  # 2 blocks of 2**20 elements
+    backend.set_threads(1)
+    one = nx.transform_3d(x, np.eye(4, dtype=np.float32), interp="linear")
+    backend.set_threads(8)
+    several = nx.transform_3d(x, np.eye(4, dtype=np.float32), interp="linear")
+    assert calls == [1, 7]  # the first block is computed before the pool starts
+    np.testing.assert_array_equal(several, one)

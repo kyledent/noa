@@ -33,7 +33,7 @@ from typing import Sequence
 
 import numpy as np
 
-from ..backend import array_namespace, for_each_block, is_cupy
+from ..backend import array_namespace, block_elements, for_each_block, is_cupy
 from .interpolation import Border, Interp, interpolate
 
 #: Output elements (batches included) transformed at a time. Bounds the temporaries of the interpolation.
@@ -167,7 +167,7 @@ def transform(
     # work on slabs of the output and keep the temporaries to those of one slab.
     n_batches = max(math.prod(input.shape[: input.ndim - rank]), math.prod(matrix_batch), 1)
     per_step = n_batches * math.prod(output_shape[1:])
-    step = max(1, _BLOCK_ELEMENTS // per_step)
+    step = max(1, block_elements(xp, per_step * output_shape[0], _BLOCK_ELEMENTS) // per_step)
     if step >= output_shape[0]:
         return slab(0, output_shape[0])
     def write(start: int, part=None):

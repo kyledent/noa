@@ -34,7 +34,7 @@ import enum
 
 import numpy as np
 
-from ..backend import array_namespace, for_each_block, real_dtype
+from ..backend import array_namespace, block_elements, for_each_block, real_dtype
 
 
 class Interp(enum.IntEnum):
@@ -368,6 +368,8 @@ def _in_blocks(xp, whole, input, coordinates, per_batch: bool):
     ``coordinates`` is ``([Bc..,] P.., N)`` and ``whole`` returns ``(Bo.., P..)``. The result is the same
     element for element; only the peak memory changes. Small or malformed calls go straight to ``whole``.
     """
+    if xp is not np:  # one kernel launch per call: there are no window temporaries to bound
+        return whole(coordinates)
     if coordinates.ndim < 2 or coordinates.shape[-1] not in (1, 2, 3):
         return whole(coordinates)
     first = input.ndim - int(coordinates.shape[-1])
@@ -383,11 +385,12 @@ def _in_blocks(xp, whole, input, coordinates, per_batch: bool):
     except ValueError:
         return whole(coordinates)
     total = int(np.prod(out_batch + tuple(coordinates.shape[lead:-1]), dtype=np.int64))
-    if total <= _BLOCK_ELEMENTS:
+    block_size = block_elements(xp, total, _BLOCK_ELEMENTS)
+    if total <= block_size:
         return whole(coordinates)
     axis = point_axes[0]
     size = int(coordinates.shape[axis])
-    step = max(1, _BLOCK_ELEMENTS // (total // size))
+    step = max(1, block_size // (total // size))
     out_axis = len(out_batch) + (axis - lead)
     def block(start: int):
         return whole(coordinates[(slice(None),) * axis + (slice(start, min(start + step, size)),)])
