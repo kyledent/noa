@@ -248,7 +248,15 @@ def test_insert_and_extract_central_slices_3d_rotation_file(xp, capsys):
         input_windowed_sinc=(0.002,), fftfreq_cutoff=0.498)
     label = f"insert_and_extract_central_slices_3d, rotation, input {input_shape} output {output_shape} {xp.__name__}"
     largest = report(capsys, label, got, expected, 1e-4)
-    # Not explained: 19 of 363,264 elements are beyond noa's 1e-4, the largest by 7.8e-4 on a value of 81.5
-    # (1e-5 relative; mean difference 3e-6). The bound below is the observed one, not a derived one.
+    # 19 of 363,264 elements are beyond noa's 1e-4, the largest by 7.8e-4 on a value of 81.5 (1e-5 relative;
+    # mean difference 3e-6). All 19 lie on the last ring inside the cutoff (radius 127.0 to 127.5 samples; the
+    # cutoff is 0.498 * 256 = 127.49) and all differ by the same 7.4e-4 to 7.8e-4, whatever their value. Why
+    # the two disagree there is not known. The bound below is the observed one, not a derived one.
+    difference = np.abs(to_np(got) - expected)
+    with capsys.disabled():  # where the elements beyond 1e-4 are: (slice, row, column), row 128 is ky = 0
+        for index in np.argwhere(difference > 1e-4):
+            b, y, x = (int(v) for v in index)
+            print(f"\n    slice {b} angle {b * 4 - 20:+d} ky {y - 128:+d} kx {x} radius {np.hypot(y - 128, x):.2f} "
+                  f"expected {expected[b, y, x]:.6f} difference {difference[b, y, x]:.2e}", end="")
     assert largest <= 1e-5 * float(np.abs(expected).max())
-    assert (np.abs(to_np(got) - expected) > 1e-4).mean() < 1e-4
+    assert (difference > 1e-4).mean() < 1e-4
