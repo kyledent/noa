@@ -386,3 +386,11 @@ def test_window_inbound_test_as_in_the_source(xp):
     full = np.fft.fftn(np.random.default_rng(1).uniform(-1, 1, (8, 8)))
     value = to_np(nis.interpolate_spectrum("fc", xp.asarray(stored(full, "fc")), f[5:6], (8, 8)))[0]
     np.testing.assert_allclose(value, 0.8 * 0.5 * (full[3, -1] + full[3, 0]), rtol=1e-13)
+
+
+def test_bounds_of_the_wrong_length_are_refused(xp, rng):
+    x = xp.asarray(rng.normal(size=(8, 5)).astype(np.float32))
+    frequency = xp.asarray(np.zeros((3, 2), dtype=np.float32))
+    for bounds in [((0,), (4,)), ((-4, -4, 0), (3, 3, 4))]:
+        with pytest.raises(ValueError, match="bounds"):
+            nis.interpolate_spectrum("h", x, frequency, (8, 8), bounds=bounds)

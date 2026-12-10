@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
-_SOURCE = r"""
+_WEIGHTS_SOURCE = r"""
 __device__ inline void axis_weights(int interp, REAL f, REAL* w)
 {
     if (interp == 1) {
@@ -73,6 +73,9 @@ __device__ inline void axis_weights(int interp, REAL f, REAL* w)
     }
 }
 
+"""
+
+_REAL_SPACE_SOURCE = r"""
 // Border codes: 0 zero or value, 1 clamp, 2 periodic, 3 mirror, 4 reflect.
 __device__ inline bool axis_index(int border, long long size, long long raw, long long* index)
 {
@@ -173,19 +176,142 @@ extern "C" __global__ void interpolate(
 }
 """
 
+_SPECTRUM_SOURCE = r"""
+// Offset of the integer frequency k along an axis, and whether k is within the bounds.
+__device__ inline bool frequency_tap(
+    long long k, long long lowest, long long highest, long long logical, long long physical,
+    long long stride, bool is_index, bool centered, long long* offset)
+{
+    long long index = is_index ? k : (centered ? k + logical / 2 : (k < 0 ? k + logical : k));
+    index = index < 0 ? 0 : (index > physical - 1 ? physical - 1 : index);
+    *offset = index * stride;
+    return k >= lowest && k <= highest;
+}
+
+// geometry: lowest[3], highest[3], logical[3], physical[3], for the axes the data have, right-aligned.
+// flip: 0 full layout, 1 half layout with a flip per sample, 2 half layout with one early flip.
+extern "C" __global__ void interpolate_spectrum(
+    const REAL* input, const COORD* frequencies, REAL* output,
+    const long long* offsets, const long long* frequency_batch, const long long* geometry,
+    long long total, long long points, int n, int components, int interp,
+    int is_rfft, int centered, int flip)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long b = e / points;
+    const COORD* f = frequencies + (frequency_batch[b] * points + e % points) * n;
+    const long long base = offsets[b];
+    const long long* lowest = geometry;
+    const long long* highest = geometry + 3;
+    const long long* logical = geometry + 6;
+    const long long* physical = geometry + 9;
+    const long long strides[3] = {physical[1] * physical[2], physical[2], 1};
+    const int window = interp == 0 ? 1 : (interp == 1 ? 2 : (interp < 10 ? 4 : interp - 10));
+    const int start = -((window - 1) / 2);
+    const bool early = flip == 2 && interp != 0 && f[n - 1] < (COORD)0;
+
+    // Along the leading axes: the samples of the window, and the same samples negated.
+    // Along the last axis: the samples, negated where the per-sample flip says so.
+    long long offset[3][8], offset_flipped[2][8];
+    bool valid[3][8], valid_flipped[2][8], negated[8];
+    REAL weight[3][8];
+    int count[3];
+    long long rounded[3];
+    bool nearest_negated = false;
+    if (interp == 0) {
+        for (int axis = 0; axis < n; ++axis)
+            rounded[axis] = (long long)COORD_ROUND(f[axis]);
+        nearest_negated = rounded[n - 1] < 0;  // in every layout
+    }
+    for (int j = 0; j < 3; ++j) {
+        const int axis = j - (3 - n);
+        if (axis < 0) {  // an axis the data do not have: one sample, weight 1
+            count[j] = 1;
+            offset[j][0] = 0;
+            valid[j][0] = true;
+            offset_flipped[j][0] = 0;
+            valid_flipped[j][0] = true;
+            weight[j][0] = (REAL)1;
+            continue;
+        }
+        count[j] = window;
+        const bool is_index = is_rfft && j == 2;
+        if (interp == 0) {
+            const long long k = nearest_negated ? -rounded[axis] : rounded[axis];
+            valid[j][0] = frequency_tap(k, lowest[j], highest[j], logical[j], physical[j], strides[j], is_index,
+                                        centered, &offset[j][0]);
+            if (j < 2) {
+                offset_flipped[j][0] = offset[j][0];
+                valid_flipped[j][0] = valid[j][0];
+            }
+            negated[0] = false;
+            weight[j][0] = (REAL)1;
+            continue;
+        }
+        const COORD x = early ? -f[axis] : f[axis];
+        const COORD floored = COORD_FLOOR(x);
+        const long long first = (long long)floored + start;
+        axis_weights(interp, (REAL)(x - floored), weight[j]);
+        for (int k = 0; k < window; ++k) {
+            const long long frequency = first + k;
+            if (j < 2) {
+                valid[j][k] = frequency_tap(frequency, lowest[j], highest[j], logical[j], physical[j], strides[j],
+                                            is_index, centered, &offset[j][k]);
+                valid_flipped[j][k] = frequency_tap(-frequency, lowest[j], highest[j], logical[j], physical[j],
+                                                    strides[j], is_index, centered, &offset_flipped[j][k]);
+            } else {
+                negated[k] = flip == 1 && frequency < 0;
+                valid[j][k] = frequency_tap(negated[k] ? -frequency : frequency, lowest[j], highest[j], logical[j],
+                                            physical[j], strides[j], is_index, centered, &offset[j][k]);
+            }
+        }
+    }
+
+    for (int part = 0; part < components; ++part) {
+        REAL sum0 = (REAL)0;
+        for (int k0 = 0; k0 < count[0]; ++k0) {
+            REAL sum1 = (REAL)0;
+            for (int k1 = 0; k1 < count[1]; ++k1) {
+                REAL sum2 = (REAL)0;
+                const bool ok = valid[0][k0] && valid[1][k1];
+                const long long at = base + offset[0][k0] + offset[1][k1];
+                const bool ok_flipped = valid_flipped[0][k0] && valid_flipped[1][k1];
+                const long long at_flipped = base + offset_flipped[0][k0] + offset_flipped[1][k1];
+                for (int k2 = 0; k2 < count[2]; ++k2) {
+                    const bool flipped = interp != 0 && negated[k2];
+                    const bool conjugate = flipped || nearest_negated;
+                    REAL value = (REAL)0;
+                    if ((flipped ? ok_flipped : ok) && valid[2][k2]) {
+                        value = input[((flipped ? at_flipped : at) + offset[2][k2]) * components + part];
+                        if (conjugate && part == 1)
+                            value = -value;
+                    }
+                    sum2 = sum2 + value * weight[2][k2];
+                }
+                sum1 = sum1 + sum2 * weight[1][k1];
+            }
+            sum0 = sum0 + sum1 * weight[0][k0];
+        }
+        output[e * components + part] = (early && part == 1) ? -sum0 : sum0;
+    }
+}
+"""
+
 _KERNELS: dict = {}
 _INTERP_CODES = {"NEAREST": 0, "LINEAR": 1, "CUBIC": 2, "CUBIC_BSPLINE": 3, "LANCZOS4": 14, "LANCZOS6": 16,
                  "LANCZOS8": 18}
 _BORDER_CODES = {"ZERO": 0, "VALUE": 0, "CLAMP": 1, "PERIODIC": 2, "MIRROR": 3, "REFLECT": 4}
 
 
-def _kernel(xp, real: np.dtype, coord: np.dtype):
-    key = (real.name, coord.name)
+def _kernel(xp, name: str, real: np.dtype, coord: np.dtype):
+    key = (name, real.name, coord.name)
     kernel = _KERNELS.get(key)
     if kernel is None:
         single, single_coord = real == np.float32, coord == np.float32
         source = (
-            _SOURCE.replace("REAL_EPS", "1.1920928955078125e-07" if single else "2.220446049250313e-16")
+            (_WEIGHTS_SOURCE + {"interpolate": _REAL_SPACE_SOURCE, "interpolate_spectrum": _SPECTRUM_SOURCE}[name])
+            .replace("REAL_EPS", "1.1920928955078125e-07" if single else "2.220446049250313e-16")
             .replace("REAL_SIN", "sinf" if single else "sin")
             .replace("REAL_COS", "cosf" if single else "cos")
             .replace("COORD_ROUND", "roundf" if single_coord else "round")
@@ -193,7 +319,7 @@ def _kernel(xp, real: np.dtype, coord: np.dtype):
             .replace("REAL", "float" if single else "double")
             .replace("COORD", "float" if single_coord else "double")
         )
-        kernel = xp.RawKernel(source, "interpolate", options=("--fmad=false",))
+        kernel = xp.RawKernel(source, name, options=("--fmad=false",))
         _KERNELS[key] = kernel
     return kernel
 
@@ -220,12 +346,51 @@ def interpolate_gpu(xp, input, coordinates, interp, border, fill, real, offsets,
     sizes = (1,) * (3 - n) + tuple(int(s) for s in input.shape[input.ndim - n:])
     fill = complex(fill)
     threads = 256
-    _kernel(xp, real, coordinates.dtype)(
+    _kernel(xp, "interpolate", real, coordinates.dtype)(
         ((total + threads - 1) // threads,), (threads,),
         (data, coordinates, output, offsets, coordinate_batch,
          np.int64(total), np.int64(n_points), np.int32(n), np.int32(components),
          np.int32(_INTERP_CODES[interp.name]), np.int32(_BORDER_CODES[border.name]),
          np.int64(sizes[0]), np.int64(sizes[1]), np.int64(sizes[2]),
          real.type(fill.real), real.type(fill.imag)),
+    )
+    return output
+
+
+def interpolate_spectrum_gpu(
+    xp, input, frequency, interp, real, offsets, frequency_batch, points, n, *,
+    lowest, highest, logical, physical, is_rfft: bool, centered: bool, flip_per_index: bool,
+):
+    """Interpolate the spectra ``input`` at ``frequency`` (in samples) on the device.
+
+    ``offsets`` and ``frequency_batch`` are as in :func:`interpolate_gpu`; ``lowest``, ``highest``,
+    ``logical`` and ``physical`` have one entry per interpolated axis. Returns
+    ``offsets.shape + points``.
+    """
+    real = np.dtype(real)
+    components = 2 if input.dtype.kind == "c" else 1
+    data = xp.ascontiguousarray(input)
+    frequency = xp.ascontiguousarray(frequency)
+    batch_shape = tuple(offsets.shape)
+    offsets = xp.ascontiguousarray(offsets, dtype=xp.int64).reshape(-1)
+    frequency_batch = xp.ascontiguousarray(frequency_batch, dtype=xp.int64).reshape(-1)
+    n_points = int(np.prod(points, dtype=np.int64))
+    total = int(offsets.size) * n_points
+    output = xp.empty(batch_shape + tuple(points), dtype=input.dtype)
+    if total == 0:
+        return output
+    pad = 3 - n
+    geometry = np.array(
+        [0] * pad + [int(v) for v in lowest] + [0] * pad + [int(v) for v in highest]
+        + [1] * pad + [int(v) for v in logical] + [1] * pad + [int(v) for v in physical],
+        dtype=np.int64,
+    )
+    flip = 0 if not is_rfft else (1 if flip_per_index else 2)
+    threads = 256
+    _kernel(xp, "interpolate_spectrum", real, frequency.dtype)(
+        ((total + threads - 1) // threads,), (threads,),
+        (data, frequency, output, offsets, frequency_batch, xp.asarray(geometry),
+         np.int64(total), np.int64(n_points), np.int32(n), np.int32(components),
+         np.int32(_INTERP_CODES[interp.name]), np.int32(is_rfft), np.int32(centered), np.int32(flip)),
     )
     return output

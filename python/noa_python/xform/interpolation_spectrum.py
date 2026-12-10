@@ -254,6 +254,9 @@ def _interpolate_spectrum(
     if frequency.dtype not in (np.dtype(np.float32), np.dtype(np.float64)):
         frequency = frequency.astype(np.float64)
     lowest, highest = frequency_bounds(shape, rfft=is_rfft) if bounds is None else bounds
+    lowest, highest = tuple(int(v) for v in lowest), tuple(int(v) for v in highest)
+    if len(lowest) != n or len(highest) != n:
+        raise ValueError(f"bounds should be two sequences of {n} frequencies, but got {(lowest, highest)}")
 
     in_batch = tuple(int(s) for s in input.shape[:first])
     if per_batch:
@@ -269,6 +272,19 @@ def _interpolate_spectrum(
     strides = [int(np.prod(physical[axis + 1:], dtype=np.int64)) for axis in range(n)]
     n_physical = int(np.prod(physical, dtype=np.int64))
     offsets = _batch_offsets(xp, in_batch, out_batch, n_physical).reshape(out_batch + (1,) * len(points))
+    if xp is not np:  # one kernel launch, the same operations in the same order
+        from ._interpolate_gpu import interpolate_spectrum_gpu
+
+        frequency_batch = tuple(frequency.shape[:first]) if per_batch else ()
+        which = xp.arange(int(np.prod(frequency_batch, dtype=np.int64)), dtype=xp.int64)
+        which = xp.broadcast_to(which.reshape(frequency_batch), out_batch)
+        return interpolate_spectrum_gpu(
+            xp, input, frequency, interp, real, _batch_offsets(xp, in_batch, out_batch, n_physical), which, points, n,
+            lowest=lowest, highest=highest, logical=shape, physical=physical, is_rfft=is_rfft,
+            centered=is_centered,
+            flip_per_index=is_rfft and (bool(always_flip_per_index) or interp.window_size() > 2),
+        )
+
     flat = input.reshape(-1)
     zero = input.dtype.type(0)
 
