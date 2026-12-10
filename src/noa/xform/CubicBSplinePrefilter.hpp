@@ -133,6 +133,9 @@ namespace noa::xform::details {
         }
     };
 
+    /// Minimum number of lines given to one CPU thread by the prefilter passes.
+    inline constexpr isize LINES_PER_CPU_THREAD = 256;
+
     template<typename T, usize N, typename... A>
         void cubic_bspline_prefilter_width(
         const Span<const T, N, isize>& input,
@@ -141,6 +144,9 @@ namespace noa::xform::details {
         A&&... arrays
     ) {
         constexpr auto OPTIONS = noa::IwiseCompileOptions{
+            // Each index filters a whole line, so the default threshold (2^20 indices per thread, sized for one
+            // element per index) kept every volume up to 1024^3 on one CPU thread.
+            .cpu_number_of_indices_per_threads = LINES_PER_CPU_THREAD,
             .gpu_block_shape = {1, 1, 128},
             .gpu_optimize_block_shape = true,
         };
@@ -161,6 +167,7 @@ namespace noa::xform::details {
         A&&... arrays
     ) {
         constexpr auto OPTIONS = noa::IwiseCompileOptions{
+            .cpu_number_of_indices_per_threads = LINES_PER_CPU_THREAD,
             .gpu_block_shape = {1, 1, 128}, // FIXME
             .gpu_optimize_block_shape = true,
         };
