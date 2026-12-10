@@ -94,7 +94,7 @@ def cmd_run(args) -> int:
                 try:
                     rec, py_out = python_side.run(item, backend, 1 if cfg == "cpu1" else threads)
                     rec |= {"config": cfg, "python_threads_note":
-                            "scipy.fft workers set by the runner" if cfg == "cpuN" else ""}
+                            "scipy.fft workers and noa-python threads set by the runner"}
                     emit(rec)
                     outputs["python", cfg] = py_out
                 except Exception as exc:  # noqa: BLE001 - recorded per item, the sweep goes on

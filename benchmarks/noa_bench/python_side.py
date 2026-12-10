@@ -85,6 +85,21 @@ def callable_for(item: Item, x, xp):
     raise NotImplementedError(op)
 
 
+def _set_port_threads(threads: int):
+    """Set noa-python's own CPU thread pool (ports from b9fc5a8e on); its default caps at 8, so set it always.
+
+    Returns the count set, or None when the port has no thread pool (older ports: single-threaded)."""
+    try:
+        from noa_python import backend as port_backend
+    except ImportError:
+        return None
+    setter = getattr(port_backend, "set_threads", None)
+    if setter is None:
+        return None
+    setter(threads)
+    return threads
+
+
 def run(item: Item, backend: str, threads: int):
     """Time one item. Returns (result dict, output as a NumPy array)."""
     import scipy.fft
@@ -105,6 +120,7 @@ def run(item: Item, backend: str, threads: int):
     x = xp.asarray(inputs.make(item))
     fn = callable_for(item, x, xp)
     workers = contextlib.nullcontext() if backend == "cupy" else scipy.fft.set_workers(threads)
+    port_threads = _set_port_threads(threads) if backend == "numpy" else None
     with workers:
         sync()
         t0 = time.perf_counter()
@@ -124,6 +140,7 @@ def run(item: Item, backend: str, threads: int):
     result = {
         "key": item.key, "case": item.case_id, "op": item.op, "rank": item.rank, "shape": list(item.shape),
         "n_elements": item.n_elements, "side": "python", "backend": backend, "threads": threads,
+        "port_threads": port_threads,
         "warmup": item.warmup, "repeat": item.repeat, "first_call_s": first, "times_s": times,
     }
     return result, out_np
