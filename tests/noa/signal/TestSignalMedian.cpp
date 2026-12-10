@@ -111,3 +111,12 @@ TEMPLATE_TEST_CASE("signal::median_filter(), cpu vs gpu", "", i32, f16, f32, f64
         }
     });
 }
+
+TEST_CASE("signal::median_filter, unsupported border modes are refused") {
+    // Only ZERO and REFLECT are implemented. Any other mode used to return without writing the output.
+    const auto input = noa::arange<f32>(Shape<isize, 1>{16});
+    const auto output = noa::zeros<f32>(Shape<isize, 1>{16});
+    REQUIRE_THROWS_AS(noa::signal::median_filter_1d(input, output, {.window_size = 3, .border = noa::Border::CLAMP}),
+                      noa::Exception);
+    REQUIRE_NOTHROW(noa::signal::median_filter_1d(input, output, {.window_size = 3, .border = noa::Border::ZERO}));
+}

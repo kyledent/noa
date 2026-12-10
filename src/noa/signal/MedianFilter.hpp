@@ -510,8 +510,8 @@ namespace noa::signal {
             if (options.border == Border::REFLECT) {
                 details::launch_median_filter<OPTIONS, RANK, Border::REFLECT>(
                     NOA_FWD(input), input_strides, NOA_FWD(output), options.window_size);
+                return;
             }
-            return;
         }
         panic("The border mode should be {} or {}, but got {}", Border::ZERO, Border::REFLECT, options.border);
     }
