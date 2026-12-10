@@ -28,9 +28,9 @@ namespace noa::signal::details {
 
         template<typename R, typename F, typename C>
         constexpr void post(const R& sum, F& energy, const C& dc) const {
-            R spectrum_energy = max(R{}, sum - abs_squared(dc));
+            R spectrum_energy = max(R{}, sum - static_cast<R>(abs_squared(dc)));
             if (spectrum_energy > 0) {
-                energy = static_cast<R>(scale) / sqrt(spectrum_energy);
+                energy = static_cast<F>(static_cast<R>(scale) / sqrt(spectrum_energy));
             } else {
                 energy = 0;
             }
@@ -58,8 +58,11 @@ namespace noa::signal::details {
 
         constexpr void operator()(C dc, R energy_1, R energy_2, R& energy_0) const {
             // Same zero-energy guard as the full-spectrum path: a constant input has no energy outside DC.
-            const R spectrum_energy = 2 * energy_0 + energy_1 - abs_squared(dc) + energy_2;
-            energy_0 = spectrum_energy > 0 ? scale / sqrt(spectrum_energy) : R{};
+            // Combined in f64, like the partial energies were accumulated.
+            const f64 spectrum_energy =
+                2 * static_cast<f64>(energy_0) + static_cast<f64>(energy_1) -
+                static_cast<f64>(abs_squared(dc)) + static_cast<f64>(energy_2);
+            energy_0 = spectrum_energy > 0 ? static_cast<R>(static_cast<f64>(scale) / sqrt(spectrum_energy)) : R{};
         }
     };
 
@@ -157,10 +160,11 @@ namespace noa::signal {
 
         if constexpr (IS_FULL) {
             // Compute the energy of the input (excluding the DC).
+            // The energy is accumulated in f64: a long f32 sum loses ~1e-3 of the total at 1.7e7 elements.
             auto dc_components = input_4d.view().subregion(dc_positions);
             auto energies = Array<real_t, 4>(dc_components.shape(), array_options);
             noa::reduce_axes_ewise(
-                input_4d.view(), real_t{}, noa::wrap(energies.view(), dc_components),
+                input_4d.view(), f64{}, noa::wrap(energies.view(), dc_components),
                 details::FFTSpectrumEnergy{scale});
 
             // Standardize.
@@ -173,10 +177,10 @@ namespace noa::signal {
             auto energies_1 = energies.view().subregion(1).reshape(Shape4{shape_4d[0], 1, 1, 1});
             auto energies_2 = energies.view().subregion(2).reshape(Shape4{shape_4d[0], 1, 1, 1});
 
-            // Reduce unique chunk:
+            // Reduce unique chunk (accumulated in f64, see above):
             noa::reduce_axes_ewise(
                 input_4d.view().subregion(Ellipsis{}, Slice{.start = 1, .end = input_4d.shape()[3] - is_even}),
-                real_t{}, energies_0.view(), details::rFFTSpectrumEnergy{}
+                f64{}, energies_0.view(), details::rFFTSpectrumEnergy{}
             );
 
             // Reduce common column/plane containing the DC:
@@ -189,7 +193,7 @@ namespace noa::signal {
                 if constexpr (N >= 2) {
                     noa::reduce_axes_ewise(
                         input_4d.view().subregion(Ellipsis{}, 0),
-                        real_t{}, energies_1, details::rFFTSpectrumEnergy{}
+                        f64{}, energies_1, details::rFFTSpectrumEnergy{}
                     );
                 } else {
                     panic();
@@ -207,7 +211,7 @@ namespace noa::signal {
                     if constexpr (N >= 2) {
                         noa::reduce_axes_ewise(
                             input_4d.view().subregion(Ellipsis{}, -1),
-                            real_t{}, energies_2, details::rFFTSpectrumEnergy{}
+                            f64{}, energies_2, details::rFFTSpectrumEnergy{}
                         );
                     } else {
                         panic();
