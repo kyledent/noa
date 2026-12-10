@@ -138,3 +138,48 @@ TEMPLATE_TEST_CASE("signal::standardize_ifft()", "", f64) {
         });
     }
 }
+
+TEST_CASE("signal::standardize_ifft() accumulates the energy accurately for large f32 inputs") {
+    // A single-threaded f32 sum of the spectrum energy drifts by ~1e-3 at 4M elements,
+    // which shows up as a uniform scale error of the standardized output.
+    constexpr auto shape = Shape2{2048, 2048};
+
+    std::vector<Device> devices{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    for (auto& device: devices) {
+        auto stream = StreamGuard(device, Stream::DEFAULT);
+        if (device.is_cpu())
+            stream.set_thread_limit(1);
+        const auto options = ArrayOption(device, Allocator::MANAGED);
+        INFO(device);
+
+        for (bool full: {false, true}) {
+            INFO(full);
+            auto image = noa::random(noa::Normal{2.4f, 4.1f}, shape, options);
+            auto image_fft = noa::fft::rfft2(image, {.norm = Norm::FORWARD});
+            if (full) {
+                auto image_fft_c = noa::fft::remap_2d("h2fc", image_fft, shape);
+                noa::signal::standardize_ifft2<"fc">(image_fft_c, image_fft_c, shape, {.norm = Norm::FORWARD});
+                noa::fft::remap_2d("fc2h", image_fft_c, image_fft, shape);
+            } else {
+                noa::signal::standardize_ifft2<"h">(image_fft, image_fft, shape, {.norm = Norm::FORWARD});
+            }
+            noa::fft::irfft2(image_fft, image, {.norm = Norm::FORWARD});
+            image.eval();
+
+            // Reference statistics in f64 on the host.
+            f64 sum{}, sum_sq{};
+            for (f32 e: image.span_1d()) {
+                sum += static_cast<f64>(e);
+                sum_sq += static_cast<f64>(e) * static_cast<f64>(e);
+            }
+            const auto n = static_cast<f64>(shape.n_elements());
+            const f64 mean = sum / n;
+            const f64 stddev = std::sqrt(sum_sq / n - mean * mean);
+            REQUIRE_THAT(mean, Catch::Matchers::WithinAbs(0, 1e-6));
+            REQUIRE_THAT(stddev, Catch::Matchers::WithinAbs(1, 1e-5));
+        }
+    }
+}
