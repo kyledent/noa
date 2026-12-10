@@ -139,13 +139,14 @@ TEST_CASE("xform::rectangle(), 2d", "[asset]") {
             const auto data = noa::random(noa::Uniform{-10.f, 10.f}, shape, option);
             noa::ewise(noa::wrap(result, data), result, noa::Multiply{});
             nx::draw_2d(data, data, rectangle.get(), inv_matrix);
-            REQUIRE(test::allclose_abs(result, data, 5e-5));
+            // The mask matches the asset to 5e-5 (above); multiplied by data up to 10 in magnitude, so is 5e-4.
+            REQUIRE(test::allclose_abs(result, data, 5e-4));
 
             // Apply the shape onto the input, in-place, invert.
             noa::randomize(noa::Uniform{-10.f, 10.f}, data);
             noa::ewise(noa::wrap(data, asset), asset, ApplyInvertedMask{static_cast<f32>(cvalue)});
             nx::draw_2d(data, data, inverted_rectangle.get(), inv_matrix);
-            REQUIRE(test::allclose_abs(asset, data, 5e-5));
+            REQUIRE(test::allclose_abs(asset, data, 5e-4));
         }
     }
 }
