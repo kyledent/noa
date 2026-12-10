@@ -6,8 +6,8 @@
 Sub-modules: ``geometry`` (matrices), ``euler`` (Euler angles), ``interpolation`` (``Interp``, ``Border`` and the
 real-space interpolators), ``prefilter`` (cubic B-spline prefilter) and ``transform``
 (``transform_2d``, ``transform_3d``), ``quaternion``, ``polar``, ``interpolation_spectrum``,
-``transform_spectrum``, ``polar_spectrum``, ``rotational_average``, ``symmetry`` and
-``fourier_interpolation_correction``. Their functions are re-exported here under noa's names,
+``transform_spectrum``, ``polar_spectrum``, ``rotational_average``, ``symmetry``,
+``fourier_interpolation_correction`` and ``fourier_project``. Their functions are re-exported here under noa's names,
 except the generic ``transform.transform`` and ``transform_spectrum.transform_spectrum``, which
 would hide the sub-modules of those names. ``xform.rotational_average`` is the function; reach
 that module with ``importlib.import_module``. Quaternions stay in ``xform.quaternion``, and the
@@ -66,6 +66,13 @@ from .rotational_average import (  # noqa: F401
 from .fourier_interpolation_correction import (  # noqa: F401
     fourier_interpolation_correction_2d,
     fourier_interpolation_correction_3d,
+)
+from .fourier_project import (  # noqa: F401
+    WindowedSinc,
+    extract_central_slices_3d,
+    insert_and_extract_central_slices_3d,
+    insert_central_slices_3d,
+    rasterize_central_slices_3d,
 )
 from .symmetry import (  # noqa: F401
     Symmetry,
