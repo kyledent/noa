@@ -3,8 +3,8 @@
 """Signal processing (noa::signal).
 
 The functions are re-exported here under noa's names: ``signal.bandpass(...)``,
-``signal.phase_shift_2d(...)``. Four sub-modules hold a function of their own name
-(``bandpass``, ``phase_shift``, ``filter_spectrum``, ``convolve``), so ``signal.bandpass`` is the function; to
+``signal.phase_shift_2d(...)``. Five sub-modules hold a function of their own name
+(``bandpass``, ``phase_shift``, ``filter_spectrum``, ``convolve``, ``median_filter``), so ``signal.bandpass`` is the function; to
 reach such a module itself use ``importlib.import_module("noa_python.signal.bandpass")``.
 """
 from .bandpass import (  # noqa: F401
@@ -63,6 +63,12 @@ from .ctf import (  # noqa: F401
     ctf_isotropic_2d,
     ctf_isotropic_3d,
     relativistic_electron_wavelength,
+)
+from .median_filter import (  # noqa: F401
+    median_filter,
+    median_filter_1d,
+    median_filter_2d,
+    median_filter_3d,
 )
 from .filter_spectrum import (  # noqa: F401
     FFTFREQ_RANGE_DEFAULT,
