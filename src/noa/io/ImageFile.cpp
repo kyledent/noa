@@ -121,7 +121,9 @@ namespace noa::io {
         // Convert mode to encoding format:
         switch (mode) {
             case 0: {
-                if (imod_stamp == 1146047817 and imod_flags & 1)
+                // IMOD: with the stamp, flag bit 1 means "bytes are signed" (mrc_format.txt), so a cleared
+                // bit means unsigned. Without the stamp, follow MRC2014: mode 0 is signed.
+                if (imod_stamp == 1146047817 and not (imod_flags & 1))
                     m_dtype = DataType::U8;
                 else
                     m_dtype = DataType::I8;
@@ -184,11 +186,15 @@ namespace noa::io {
         switch (m_dtype) {
             case DataType::U8: {
                 mode = 0;
-                imod_stamp = 1146047817;
-                imod_flags &= 1;
+                imod_stamp = 1146047817; // IMOD flag bit 1 (signed bytes) left cleared
                 break;
             }
-            case DataType::I8:      mode = 0;   break;
+            case DataType::I8: {
+                mode = 0;
+                imod_stamp = 1146047817;
+                imod_flags |= 1; // IMOD: bytes are signed
+                break;
+            }
             case DataType::I16:     mode = 1;   break;
             case DataType::F32:     mode = 2;   break;
             case DataType::CI16:    mode = 3;   break;
