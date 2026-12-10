@@ -109,13 +109,31 @@ extern "C" __global__ void interpolate(
     const REAL* input, const COORD* coordinates, REAL* output,
     const long long* offsets, const long long* coordinate_batch,
     long long total, long long points, int n, int components, int interp, int border,
-    long long size0, long long size1, long long size2, REAL fill_real, REAL fill_imag)
+    long long size0, long long size1, long long size2, REAL fill_real, REAL fill_imag,
+    int affine, long long out1, long long out2)
 {
     const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= total)
         return;
     const long long b = e / points;
-    const COORD* c = coordinates + (coordinate_batch[b] * points + e % points) * n;
+    COORD c[3];
+    if (affine) {
+        // coordinates holds one n x (n + 1) matrix per batch: the point is matrix @ (index, 1), summed
+        // from the left. The points of a batch are the elements of an output of (.., out1, out2).
+        const COORD* m = coordinates + coordinate_batch[b] * n * (n + 1);
+        const long long p = e % points;
+        const long long index[3] = {p / (out1 * out2), (p / out2) % out1, p % out2};
+        for (int r = 0; r < n; ++r) {
+            COORD sum = m[r * (n + 1)] * (COORD)index[3 - n];
+            for (int column = 1; column < n; ++column)
+                sum = sum + m[r * (n + 1) + column] * (COORD)index[3 - n + column];
+            c[r] = sum + m[r * (n + 1) + n];
+        }
+    } else {
+        const COORD* given = coordinates + (coordinate_batch[b] * points + e % points) * n;
+        for (int r = 0; r < n; ++r)
+            c[r] = given[r];
+    }
     const long long base = offsets[b];
     const long long sizes[3] = {size0, size1, size2};
     const long long strides[3] = {size1 * size2, size2, 1};
@@ -324,12 +342,16 @@ def _kernel(xp, name: str, real: np.dtype, coord: np.dtype):
     return kernel
 
 
-def interpolate_gpu(xp, input, coordinates, interp, border, fill, real, offsets, coordinate_batch, points, n):
+def interpolate_gpu(xp, input, coordinates, interp, border, fill, real, offsets, coordinate_batch, points, n, *,
+                    affine: bool = False):
     """Interpolate ``input`` at ``coordinates`` on the device.
 
     ``offsets`` and ``coordinate_batch`` have one entry per output batch element: where its data
     start in the flattened input (in elements), and which batch of coordinates it is sampled at.
     ``points`` is the shape of the points of one batch. Returns ``offsets.shape + points``.
+
+    With ``affine``, ``coordinates`` is ``(Bc, n, n + 1)`` matrices instead, ``points`` is the
+    ``n``-D output shape, and the point of an output element is its matrix times its index.
     """
     real = np.dtype(real)
     components = 2 if input.dtype.kind == "c" else 1
@@ -352,7 +374,8 @@ def interpolate_gpu(xp, input, coordinates, interp, border, fill, real, offsets,
          np.int64(total), np.int64(n_points), np.int32(n), np.int32(components),
          np.int32(_INTERP_CODES[interp.name]), np.int32(_BORDER_CODES[border.name]),
          np.int64(sizes[0]), np.int64(sizes[1]), np.int64(sizes[2]),
-         real.type(fill.real), real.type(fill.imag)),
+         real.type(fill.real), real.type(fill.imag),
+         np.int32(affine), np.int64(points[-2] if affine and n > 1 else 1), np.int64(points[-1] if affine else 1)),
     )
     return output
 

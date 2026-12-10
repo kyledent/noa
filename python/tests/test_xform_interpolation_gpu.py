@@ -70,3 +70,30 @@ def test_views_and_many_blocks(rng, interp):
     on_cpu = nx.interpolate(view, points, interp=interp)
     on_gpu = nx.interpolate(_CUPY.asarray(x)[::2, ::-1, 5:60], _CUPY.asarray(coordinates)[::1, ::-1], interp=interp)
     compare(on_gpu, on_cpu, interp, abs(x).max())
+
+
+@pytest.mark.parametrize("matrix_dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("border", ["zero", "value", "mirror", "periodic"])
+@pytest.mark.parametrize("interp", ["nearest", "linear", "cubic", "cubic_bspline", "lanczos4"])
+@pytest.mark.parametrize("case", ["2d", "2d batch", "2d matrices", "3d", "3d matrices", "3d one input", "3d output shape"])
+def test_transform_is_the_same_on_both_backends(rng, case, interp, border, matrix_dtype):
+    rank = 2 if case.startswith("2d") else 3
+    spatial = (33, 40) if rank == 2 else (14, 17, 20)
+    batch = {"2d": (), "2d batch": (3,), "2d matrices": (2, 3), "3d": (), "3d matrices": (4,), "3d one input": (1,),
+             "3d output shape": (2,)}[case]
+    matrix_batch = {"2d matrices": (3,), "3d matrices": (4,), "3d one input": (5,)}.get(case, ())
+    x = (rng.normal(size=batch + spatial) + 1j * rng.normal(size=batch + spatial)).astype(np.complex64)
+    matrices = np.zeros(matrix_batch + (rank + 1, rank + 1))
+    matrices[..., :rank, :rank] = np.eye(rank) + rng.uniform(-0.4, 0.4, size=matrix_batch + (rank, rank))
+    matrices[..., :rank, rank] = rng.uniform(-6, 6, size=matrix_batch + (rank,))
+    matrices[..., rank, rank] = 1
+    matrices = matrices.astype(matrix_dtype)
+    options = dict(rank=rank, interp=interp, border=border, cvalue=0.5)
+    if case == "3d output shape":
+        options["output_shape"] = (9, 30, 11)
+    transform = nx.transform_2d if rank == 2 else nx.transform_3d
+    options.pop("rank")
+    on_cpu = transform(x, matrices, **options)
+    device_matrices = _CUPY.asarray(matrices) if matrix_batch else matrices  # a single matrix may stay on the host
+    on_gpu = transform(_CUPY.asarray(x), device_matrices, **options)
+    compare(on_gpu, on_cpu, interp, abs(x).max())

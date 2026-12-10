@@ -75,6 +75,35 @@ def _matrix_elements(xp, matrices, rank: int):
     return element, batch, matrices.dtype
 
 
+def _transform_gpu(xp, input, element, matrix_batch, coord_dtype, rank, interp, border, cvalue, output_shape):
+    """:func:`transform` on a device. ``input`` already has the batch axes of the matrices, if any."""
+    from ..backend import real_dtype
+    from ._interpolate_gpu import interpolate_gpu
+    from .interpolation import _batch_offsets
+
+    interp = Interp.parse(interp).erase_fast()
+    border = Border.parse(border)
+    if border is Border.NOTHING:
+        raise ValueError("Border.NOTHING is not supported by the interpolators")
+    real = real_dtype(input.dtype)
+    fill = input.dtype.type(cvalue) if border is Border.VALUE else input.dtype.type(0)
+    first = input.ndim - rank
+    in_batch = tuple(int(s) for s in input.shape[:first])
+    padded = (1,) * (first - len(matrix_batch)) + tuple(matrix_batch) if matrix_batch else ()
+    out_batch = np.broadcast_shapes(in_batch, padded) if matrix_batch else in_batch
+    n_matrices = math.prod(matrix_batch) if matrix_batch else 1
+    matrices = xp.empty((n_matrices, rank, rank + 1), dtype=coord_dtype)
+    for r in range(rank):
+        for c in range(rank + 1):
+            matrices[:, r, c] = xp.asarray(element(r, c), dtype=coord_dtype).reshape(-1)
+    which = xp.broadcast_to(xp.arange(n_matrices, dtype=xp.int64).reshape(padded), out_batch)
+    n_spatial = math.prod(int(s) for s in input.shape[first:])
+    return interpolate_gpu(
+        xp, input, matrices, interp, border, fill, real, _batch_offsets(xp, in_batch, out_batch, n_spatial), which,
+        tuple(output_shape), rank, affine=True,
+    )
+
+
 def transform(
     input,
     inverse_matrices,
@@ -145,6 +174,9 @@ def transform(
     if per_batch:  # one matrix per batch element: align the two sets of batch axes on the right
         n_batch = max(first, len(matrix_batch))
         input = input.reshape((1,) * (n_batch - first) + tuple(input.shape))
+
+    if xp is not np:  # one kernel computes the coordinates and interpolates
+        return _transform_gpu(xp, input, element, matrix_batch, coord_dtype, rank, interp, border, cvalue, output_shape)
 
     def slab(start: int, stop: int):
         """The output elements ``start:stop`` along the first transformed axis."""
