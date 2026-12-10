@@ -235,3 +235,57 @@ TEST_CASE("fft::resize, correct_nyquist with a run-time rank of 1") {
         REQUIRE(test::allclose_abs_safe(runtime_rank, compile_time_rank, 1e-6));
     }
 }
+
+TEST_CASE("fft::resize, correct_nyquist averages each Hermitian pair once") {
+    // The Nyquist correction averages every element of the new Nyquist plane with its Hermitian partner. On the
+    // lines of that plane where the other in-plane axis is zero or Nyquist, both elements of a pair are in the
+    // iteration domain, and two threads used to average the same pair at once: on the GPU, cropping 256^3 to 128^3
+    // left a few elements on the X=Nyquist plane wrong by up to 0.16 of the peak.
+    const auto input_shape = Shape4{1, 256, 256, 256};
+    const auto output_shape = Shape4{1, 128, 128, 128};
+    const isize Z = output_shape[1], Y = output_shape[2], Wh = output_shape[3] / 2 + 1, nyq_x = output_shape[3] / 2;
+
+    const auto check_plane = [&](const Array<c32, 4>& out) {
+        out.eval();
+        const auto span = out.span_1d();
+        isize n_bad{};
+        for (isize z{}; z < Z; ++z) {
+            for (isize y{}; y < Y; ++y) {
+                const c32 a = span[(z * Y + y) * Wh + nyq_x];
+                const c32 b = span[(((Z - z) % Z) * Y + (Y - y) % Y) * Wh + nyq_x];
+                if (a.real != b.real or a.imag != -b.imag)
+                    ++n_bad;
+            }
+        }
+        return n_bad;
+    };
+
+    const auto cpu = Device("cpu");
+    const auto reference = [&] {
+        auto stream = StreamGuard(cpu, Stream::DEFAULT);
+        stream.set_thread_limit(1);
+        const auto options = ArrayOption(cpu, Allocator::MANAGED);
+        const Array real = noa::random(noa::Uniform<f32>{-1, 1}, input_shape, options);
+        const Array rfft = nf::r2c(real, {.rank = 3});
+        Array cropped = nf::resize<"h2h">(rfft, input_shape, output_shape, {.rank = 3, .correct_nyquist = true});
+        cropped.eval(); // finish on this one-thread stream before it goes out of scope
+        return std::pair{rfft, cropped};
+    }();
+    const auto& [input, expected] = reference;
+    REQUIRE(check_plane(expected) == 0);
+
+    std::vector<std::pair<Device, i32>> runs{{cpu, 16}};
+    if (Device::is_any_gpu())
+        runs.emplace_back(Device("gpu"), 0);
+    for (auto& [device, threads]: runs) {
+        auto stream = StreamGuard(device, Stream::DEFAULT);
+        if (device.is_cpu())
+            stream.set_thread_limit(threads);
+        INFO(device);
+        const Array input_on_device = input.to({.device = device, .allocator = Allocator::MANAGED});
+        const Array result = nf::resize<"h2h">(
+            input_on_device, input_shape, output_shape, {.rank = 3, .correct_nyquist = true});
+        REQUIRE(check_plane(result) == 0);
+        REQUIRE(test::allclose_abs_safe(result, expected, 1e-6));
+    }
+}

@@ -168,7 +168,23 @@ namespace noa::fft::details {
             }
 
             const auto indices_pair = frequency2index<IS_CENTERED, IS_HALF>(frequency_pair, shape);
+
+            // Each Hermitian pair must be averaged by one index only. The iteration domain is a prefix range along
+            // the plane's last axis (the caller halves it), so on the lines where that axis is zero or Nyquist both
+            // elements of a pair are in the domain, and two threads would read and write the same pair at once.
+            // Ordering the pairs by the last axis first keeps one of the two, and never skips a pair whose partner
+            // lies outside the domain (its last-axis index is then larger).
+            if (pair_precedes(indices_pair, indices))
+                return;
             average_pairs(span, indices, indices_pair);
+        }
+
+        static constexpr bool pair_precedes(const auto& pair, const auto& self) {
+            for (usize l = R - 1; l-- > 0;) {
+                if (pair[l] != self[l])
+                    return pair[l] < self[l];
+            }
+            return false;
         }
 
         constexpr void operator()(const Vec<index_type, B + R - 1>& batched_indices) const {
