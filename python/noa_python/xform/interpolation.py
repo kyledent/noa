@@ -357,7 +357,64 @@ def _and(a, b):
     return a if b is None else a & b
 
 
+#: Output elements (batches included) interpolated at a time. Bounds the window temporaries (indices,
+#: validity and weights of every sample of the window: hundreds of bytes per element) to those of one block.
+_BLOCK_ELEMENTS = 1 << 20
+
+
+def _in_blocks(xp, whole, input, coordinates, per_batch: bool):
+    """``whole(coordinates)`` evaluated over blocks of points along the first point axis.
+
+    ``coordinates`` is ``([Bc..,] P.., N)`` and ``whole`` returns ``(Bo.., P..)``. The result is the same
+    element for element; only the peak memory changes. Small or malformed calls go straight to ``whole``.
+    """
+    if coordinates.ndim < 2 or coordinates.shape[-1] not in (1, 2, 3):
+        return whole(coordinates)
+    first = input.ndim - int(coordinates.shape[-1])
+    if first < 0 or (per_batch and coordinates.ndim - 1 < first):
+        return whole(coordinates)
+    lead = first if per_batch else 0
+    point_axes = [a for a in range(lead, coordinates.ndim - 1) if coordinates.shape[a] > 1]
+    if not point_axes:
+        return whole(coordinates)
+    in_batch = tuple(input.shape[:first])
+    try:
+        out_batch = np.broadcast_shapes(in_batch, tuple(coordinates.shape[:lead])) if per_batch else in_batch
+    except ValueError:
+        return whole(coordinates)
+    total = int(np.prod(out_batch + tuple(coordinates.shape[lead:-1]), dtype=np.int64))
+    if total <= _BLOCK_ELEMENTS:
+        return whole(coordinates)
+    axis = point_axes[0]
+    size = int(coordinates.shape[axis])
+    step = max(1, _BLOCK_ELEMENTS // (total // size))
+    out_axis = len(out_batch) + (axis - lead)
+    output = None
+    for start in range(0, size, step):
+        stop = min(start + step, size)
+        part = whole(coordinates[(slice(None),) * axis + (slice(start, stop),)])
+        if output is None:
+            shape = list(part.shape)
+            shape[out_axis] = size
+            output = xp.empty(tuple(shape), dtype=part.dtype)
+        output[(slice(None),) * out_axis + (slice(start, stop),)] = part
+    return output
+
+
 def interpolate(input, coordinates, interp=Interp.LINEAR, border=Border.ZERO, cvalue=0, *, per_batch=False):
+    """Interpolate 1-D, 2-D or 3-D data at the given coordinates (noa ``interpolate``).
+
+    Large requests are evaluated in blocks of points (see ``_BLOCK_ELEMENTS``); the parameters and the
+    result are those of :func:`_interpolate`.
+    """
+    xp = array_namespace(input, coordinates)
+    return _in_blocks(
+        xp, lambda c: _interpolate(input, c, interp, border, cvalue, per_batch=per_batch), input, coordinates,
+        per_batch,
+    )
+
+
+def _interpolate(input, coordinates, interp=Interp.LINEAR, border=Border.ZERO, cvalue=0, *, per_batch=False):
     """Interpolate 1-D, 2-D or 3-D data at the given coordinates (noa ``interpolate``).
 
     Parameters

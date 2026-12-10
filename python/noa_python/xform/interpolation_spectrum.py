@@ -56,7 +56,7 @@ import numpy as np
 from ..backend import array_namespace, real_dtype
 from ..fft.frequency import frequency2index, frequency_bounds, rfft_shape
 from ..fft.layout import Layout
-from .interpolation import Border, Interp, interpolation_weights
+from .interpolation import Border, Interp, _in_blocks, interpolation_weights
 
 
 def _window(interp: Interp) -> tuple[int, int, int]:
@@ -150,6 +150,32 @@ def is_interpolation_spectrum_window_inbound(interp, bounds, frequency, *, is_fl
 
 
 def interpolate_spectrum(
+    layout: Layout | str,
+    input,
+    frequency,
+    shape: Sequence[int],
+    interp: Interp | str = Interp.LINEAR,
+    *,
+    per_batch: bool = False,
+    always_flip_per_index: bool = False,
+    bounds=None,
+):
+    """Interpolate (r)FFTs at the given frequencies; see :func:`_interpolate_spectrum` for the parameters.
+
+    Large requests are evaluated in blocks of points, with the same result element for element.
+    """
+    xp = array_namespace(input, frequency)
+    return _in_blocks(
+        xp,
+        lambda f: _interpolate_spectrum(
+            layout, input, f, shape, interp, per_batch=per_batch, always_flip_per_index=always_flip_per_index,
+            bounds=bounds,
+        ),
+        input, frequency, per_batch,
+    )
+
+
+def _interpolate_spectrum(
     layout: Layout | str,
     input,
     frequency,
