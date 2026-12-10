@@ -301,15 +301,13 @@ def _scatter_add(xp, flat, index, values):
     if xp is np:
         np.add.at(flat, index, values)
         return
-    import cupyx
-
     if flat.dtype.kind == "c":  # as two real scatters, on a real view of the complex array
         real = real_dtype(flat.dtype)
         view = flat.view(real)
-        cupyx.scatter_add(view, 2 * index, values.real)
-        cupyx.scatter_add(view, 2 * index + 1, values.imag)
+        xp.add.at(view, 2 * index, values.real)
+        xp.add.at(view, 2 * index + 1, values.imag)
     else:
-        cupyx.scatter_add(flat, index, values)
+        xp.add.at(flat, index, values)
 
 
 # -- rasterisation ------------------------------------------------------------------------------
