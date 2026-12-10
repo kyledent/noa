@@ -34,6 +34,7 @@ These follow noa. Where NumPy's habits differ, noa's win.
 | FFT layouts | A spectrum is `h` (half), `hc` (half, centred), `f` (full) or `fc` (full, centred). Every function that reads or writes a spectrum takes the layout by name, e.g. `"h2hc"`. See `noa_python/fft/layout.py` and `../docs/040_fft_layouts.md`. |
 | FFT scaling | The default is `Norm.FORWARD`: the forward transform is divided by the number of elements, so the zero-frequency term is the mean. NumPy's default is the opposite. |
 | Frequencies | Normalised frequencies are in cycles per pixel: Nyquist is 0.5. |
+| Threads and devices | On the CPU, interpolation and transforms work in blocks on several threads: `backend.set_threads(n)` or `NOA_PYTHON_THREADS` (default: the CPUs available, at most 8). The result does not depend on the count; memory grows with it. On a GPU the interpolator and the B-spline prefilter are single kernels that give the NumPy result exactly, except Lanczos interpolation, which agrees to rounding. |
 
 ## Differences from the C++ library
 

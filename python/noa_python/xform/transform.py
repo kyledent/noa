@@ -33,7 +33,7 @@ from typing import Sequence
 
 import numpy as np
 
-from ..backend import array_namespace, is_cupy
+from ..backend import array_namespace, for_each_block, is_cupy
 from .interpolation import Border, Interp, interpolate
 
 #: Output elements (batches included) transformed at a time. Bounds the temporaries of the interpolation.
@@ -170,14 +170,18 @@ def transform(
     step = max(1, _BLOCK_ELEMENTS // per_step)
     if step >= output_shape[0]:
         return slab(0, output_shape[0])
-    output = None
-    for start in range(0, output_shape[0], step):
+    def write(start: int, part=None):
         stop = min(start + step, output_shape[0])
-        part = slab(start, stop)
-        if output is None:
-            batch_shape = tuple(part.shape[: part.ndim - rank])
-            output = xp.empty(batch_shape + output_shape, dtype=part.dtype)
-        output[(Ellipsis, slice(start, stop)) + (slice(None),) * (rank - 1)] = part
+        output[(Ellipsis, slice(start, stop)) + (slice(None),) * (rank - 1)] = (
+            slab(start, stop) if part is None else part
+        )
+
+    # The first slab gives the batch shape and dtype; the others fill the output, on several threads.
+    first_part = slab(0, min(step, output_shape[0]))
+    output = xp.empty(tuple(first_part.shape[: first_part.ndim - rank]) + output_shape, dtype=first_part.dtype)
+    write(0, first_part)
+    del first_part
+    for_each_block(xp, write, range(step, output_shape[0], step))
     return output
 
 

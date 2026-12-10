@@ -34,7 +34,7 @@ import enum
 
 import numpy as np
 
-from ..backend import array_namespace, real_dtype
+from ..backend import array_namespace, for_each_block, real_dtype
 
 
 class Interp(enum.IntEnum):
@@ -389,15 +389,22 @@ def _in_blocks(xp, whole, input, coordinates, per_batch: bool):
     size = int(coordinates.shape[axis])
     step = max(1, _BLOCK_ELEMENTS // (total // size))
     out_axis = len(out_batch) + (axis - lead)
-    output = None
-    for start in range(0, size, step):
-        stop = min(start + step, size)
-        part = whole(coordinates[(slice(None),) * axis + (slice(start, stop),)])
-        if output is None:
-            shape = list(part.shape)
-            shape[out_axis] = size
-            output = xp.empty(tuple(shape), dtype=part.dtype)
-        output[(slice(None),) * out_axis + (slice(start, stop),)] = part
+    def block(start: int):
+        return whole(coordinates[(slice(None),) * axis + (slice(start, min(start + step, size)),)])
+
+    def write(start: int, part=None):
+        output[(slice(None),) * out_axis + (slice(start, min(start + step, size)),)] = (
+            block(start) if part is None else part
+        )
+
+    # The first block gives the shape and dtype of the result; the others fill it, on several threads.
+    first_part = block(0)
+    shape = list(first_part.shape)
+    shape[out_axis] = size
+    output = xp.empty(tuple(shape), dtype=first_part.dtype)
+    write(0, first_part)
+    del first_part
+    for_each_block(xp, write, range(step, size, step))
     return output
 
 

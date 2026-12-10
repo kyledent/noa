@@ -67,8 +67,10 @@ def peak_bytes(function):
 @pytest.mark.parametrize("interp", ["linear", "cubic"])
 def test_memory_is_that_of_one_slab(monkeypatch, rng, interp):
     """NumPy only (tracemalloc). 8 times the elements must not take 8 times the memory: with slabs
-    of 2**14 elements the temporaries are the same, and only the input and the output grow."""
+    of 2**14 elements the temporaries are the same, and only the input and the output grow. With one
+    thread: every further thread holds the temporaries of one more slab."""
     monkeypatch.setattr(transform_module, "_BLOCK_ELEMENTS", 1 << 14)
+    monkeypatch.setenv("NOA_PYTHON_THREADS", "1")
     peaks = {}
     for n in (32, 64):
         x = rng.normal(size=(n, n, n)).astype(np.float32)

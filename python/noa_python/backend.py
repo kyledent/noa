@@ -8,6 +8,10 @@ because a hidden ``asnumpy`` would silently move GPU work to the CPU.
 """
 from __future__ import annotations
 
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 try:  # CuPy is optional.
@@ -70,3 +74,62 @@ def complex_dtype(dtype) -> np.dtype:
 def to_numpy(x) -> np.ndarray:
     """Copy to host memory. For tests and I/O only; library code must not call it."""
     return _cp.asnumpy(x) if is_cupy(x) else np.asarray(x)
+
+
+_MAX_DEFAULT_THREADS = 8
+_threads: int | None = None
+_local = threading.local()
+
+
+def threads() -> int:
+    """Number of threads the CPU path uses for work that is done in blocks.
+
+    The value given to :func:`set_threads`, or else the environment variable
+    ``NOA_PYTHON_THREADS``, or else the number of CPUs this process may run on, capped at 8.
+    """
+    if _threads is not None:
+        return _threads
+    value = os.environ.get("NOA_PYTHON_THREADS", "")
+    if value.strip():
+        return max(1, int(value))
+    try:
+        available = len(os.sched_getaffinity(0))
+    except AttributeError:  # not every platform has it
+        available = os.cpu_count() or 1
+    return max(1, min(available, _MAX_DEFAULT_THREADS))
+
+
+def set_threads(count: int | None) -> None:
+    """Set the number of threads of the CPU path; ``None`` goes back to the default.
+
+    The results do not depend on it: every block computes the same elements whichever thread
+    runs it. Each thread holds the temporaries of one block, so memory grows with the count.
+    """
+    global _threads
+    if count is not None and int(count) < 1:
+        raise ValueError(f"the number of threads should be 1 or more, but got {count}")
+    _threads = None if count is None else int(count)
+
+
+def for_each_block(xp, function, blocks) -> None:
+    """Call ``function(block)`` for every block: on several threads on the CPU, in turn on a GPU.
+
+    ``function`` must write to disjoint places. A call made from inside a block runs in turn,
+    so that nested block loops do not multiply the threads.
+    """
+    blocks = list(blocks)
+    count = min(threads(), len(blocks))
+    if xp is not np or count <= 1 or getattr(_local, "inside", False):
+        for block in blocks:
+            function(block)
+        return
+
+    def run(block):
+        _local.inside = True
+        try:
+            function(block)
+        finally:
+            _local.inside = False
+
+    with ThreadPoolExecutor(count) as pool:
+        list(pool.map(run, blocks))  # the list re-raises the first exception
