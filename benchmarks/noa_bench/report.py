@@ -37,6 +37,46 @@ def _stats(times):
             "n": t.size}
 
 
+def _summary(rows, out):
+    """summary.md: per operation and configuration, the median over sizes of the speed-up, with its range."""
+    sp = collections.defaultdict(list)
+    for (key, cfg, side), cpp in rows.items():
+        py = rows.get((key, cfg, "python"))
+        if side == "cpp" and py:
+            sp[key.rsplit(".r", 1)[0], cfg].append(py["median"] / cpp["median"])
+    ops = sorted({o for o, _ in sp})
+    lines = ["# noa vs noa-python — speed-up summary", "",
+             "Speed-up = Python median / C++ median per item (>1: C++ faster); per operation and configuration,",
+             "the median over sizes and, in brackets, the smallest and largest.", "",
+             "| operation | cpu1 | cpuN | gpu |", "|---|---|---|---|"]
+    for o in ops:
+        cells = []
+        for c in ("cpu1", "cpuN", "gpu"):
+            v = sp.get((o, c))
+            cells.append(f"{np.median(v):.2f} ({min(v):.2f}–{max(v):.2f})" if v else "—")
+        lines.append(f"| `{o}` | " + " | ".join(cells) + " |")
+    (out / "summary.md").write_text("\n".join(lines) + "\n")
+
+
+def _witness(dirs, out):
+    """witness.md: the host_probe.tsv recorded beside the run, if any (host-wide CPU, load, memory)."""
+    lines = ["# Host witness (host_probe.tsv)", ""]
+    for d in dirs:
+        f = Path(d) / "host_probe.tsv"
+        if not f.exists():
+            continue
+        rows = [ln.split("\t") for ln in f.read_text().splitlines() if ln.strip()]
+        head, body = rows[0], rows[1:]
+        lines += [f"## `{Path(d).name}` — {len(body)} samples, {body[0][0]} to {body[-1][0]}", "",
+                  "| column | min | median | max |", "|---|---|---|---|"]
+        for i, name in enumerate(head[1:], 1):
+            vals = [float(r[i]) for r in body if len(r) > i and r[i] not in ("NA", "")]
+            if vals:
+                lines.append(f"| {name} | {min(vals):g} | {np.median(vals):g} | {max(vals):g} |")
+        lines.append("")
+    (out / "witness.md").write_text("\n".join(lines) + "\n")
+
+
 def build(dirs, out_dir):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -89,6 +129,8 @@ def build(dirs, out_dir):
             lines.append(f"- `{n.get('key')}` {n.get('config')} {n.get('side', '')}: "
                          f"{n.get('skipped') or n.get('error')}")
     (out / "tables.md").write_text("\n".join(lines) + "\n")
+    _summary(rows, out)
+    _witness(dirs, out)
 
     try:
         import matplotlib

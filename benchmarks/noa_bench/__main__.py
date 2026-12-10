@@ -24,7 +24,6 @@ from pathlib import Path
 import numpy as np
 
 from . import cases as cases_mod
-from . import cpp_side, inputs, python_side
 
 
 def _env(args) -> dict:
@@ -62,6 +61,8 @@ def _accuracy(a: np.ndarray, b: np.ndarray) -> dict:
 
 
 def cmd_run(args) -> int:
+    from . import cpp_side, inputs, python_side   # here, so that `report` runs without noa_python
+
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     work = out / "work"
