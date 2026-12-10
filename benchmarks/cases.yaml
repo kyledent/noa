@@ -12,6 +12,10 @@ sizes:
   2d: [[1, 1, 256, 256], [1, 1, 1024, 1024], [1, 1, 4096, 4096]]
   3d: [[1, 64, 64, 64], [1, 128, 128, 128], [1, 256, 256, 256], [1, 512, 512, 512]]
   2d_batch: [[16, 1, 512, 512]]
+  # noa-python's transforms gather every interpolation tap at once: ~1.8 KB/voxel (linear) to ~12 KB/voxel
+  # (cubic B-spline) on the CPU, so 256^3 needs ~30-200 GB and 512^3 more than ws592 has. Cap 3-D xform here.
+  3d_xform: [[1, 64, 64, 64], [1, 128, 128, 128]]
+  2d_xform: [[1, 1, 256, 256], [1, 1, 1024, 1024]]   # 4096^2 x 64 taps (lanczos8) is the same problem
 
 cases:
   # ---- fft ----
@@ -34,9 +38,9 @@ cases:
 
   # ---- xform ----
   - {id: xform.transform.linear,  op: xform.transform, interp: linear,        input: real, rank: [2, 3],
-     rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], sizes: [2d, 3d]}
+     rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], sizes: [2d_xform, 3d_xform]}
   - {id: xform.transform.bspline, op: xform.transform, interp: cubic_bspline, input: real, rank: [2, 3],
-     rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], prefilter: true, sizes: [2d, 3d]}
+     rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], prefilter: true, sizes: [2d_xform, 3d_xform]}
   - {id: xform.transform.lanczos8, op: xform.transform, interp: lanczos8,     input: real, rank: [2],
-     rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], sizes: [2d]}
+     rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], sizes: [2d_xform]}
   - {id: xform.prefilter,         op: xform.cubic_bspline_prefilter, input: real, rank: [2, 3], sizes: [2d, 3d]}
