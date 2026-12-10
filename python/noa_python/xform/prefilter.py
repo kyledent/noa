@@ -14,7 +14,8 @@ smooths them. The prefilter replaces the data by the coefficients whose B-spline
 through the data, which turns ``Interp.CUBIC_BSPLINE`` into an interpolation.
 
 Compared with noa: there is no output argument and no in-place form (a new array is returned),
-and the lines are filtered together, one array expression per sample along the filtered axis.
+and on the CPU the lines are filtered together, one array expression per sample along the
+filtered axis. On a GPU each line is one thread of a single kernel launch per axis.
 """
 from __future__ import annotations
 
@@ -28,12 +29,71 @@ _POLE = -0.2679491924311228
 _HORIZON = 12
 
 
+# One GPU thread per line, the same operations in the same order as the array expressions below.
+# It is compiled without fused multiply-add, so that the result is the one NumPy gives.
+_GPU_SOURCE = r"""
+extern "C" __global__ void prefilter_line(
+    REAL* data, long long size, long long inner, long long lines, long long horizon,
+    REAL pole, REAL gain, REAL last)
+{
+    const long long line = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (line >= lines)
+        return;
+    REAL* c = data + (line / inner) * size * inner + line % inner;
+    REAL zn = pole;
+    REAL total = c[0];
+    for (long long n = 0; n < horizon; ++n) {
+        total = total + zn * c[n * inner];
+        zn = zn * pole;
+    }
+    REAL previous = gain * total;
+    c[0] = previous;
+    for (long long n = 1; n < size; ++n) {
+        previous = gain * c[n * inner] + pole * previous;
+        c[n * inner] = previous;
+    }
+    previous = last * c[(size - 1) * inner];
+    c[(size - 1) * inner] = previous;
+    for (long long n = size - 2; n >= 0; --n) {
+        previous = pole * (previous - c[n * inner]);
+        c[n * inner] = previous;
+    }
+}
+"""
+_GPU_KERNELS: dict = {}
+
+
+def _filter_axis_gpu(xp, data, axis: int, real) -> None:
+    """:func:`_filter_axis` of a C-contiguous CuPy array, as one kernel launch."""
+    kernel = _GPU_KERNELS.get(real.name)
+    if kernel is None:
+        source = _GPU_SOURCE.replace("REAL", "float" if real == np.float32 else "double")
+        kernel = xp.RawKernel(source, "prefilter_line", options=("--fmad=false",))
+        _GPU_KERNELS[real.name] = kernel
+    t = real.type
+    pole = t(_POLE)
+    gain = (t(1) - pole) * (t(1) - t(1) / pole)
+    size = data.shape[axis]
+    # A complex array is filtered as interleaved real and imaginary lines.
+    components = 2 if data.dtype.kind == "c" else 1
+    inner = components * int(np.prod(data.shape[data.ndim + axis + 1:], dtype=np.int64))
+    lines = components * data.size // size
+    threads = 128
+    kernel(
+        ((lines + threads - 1) // threads,), (threads,),
+        (data, np.int64(size), np.int64(inner), np.int64(lines), np.int64(min(_HORIZON, size)),
+         pole, gain, t(pole / (pole - t(1)))),
+    )
+
+
 def _filter_axis(xp, data, axis: int, real) -> None:
     """Filter ``data`` along ``axis``, in place (noa ``BSplinePrefilter1d::filter_inplace``)."""
+    if data.shape[axis] == 1:
+        return  # the prefilter of a single sample is the identity (mirrored boundaries)
+    if xp is not np:
+        return _filter_axis_gpu(xp, data, axis, real)
     c = xp.moveaxis(data, axis, 0)  # a view: writing to it writes to data
     size = c.shape[0]
-    if size == 1:
-        return  # the prefilter of a single sample is the identity (mirrored boundaries)
     t = real.type
     # The constants are computed in the precision of the data, as noa's constexprs are.
     pole = t(_POLE)
