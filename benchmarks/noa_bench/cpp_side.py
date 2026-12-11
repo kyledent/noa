@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -35,7 +36,9 @@ def spec_for(item: Item, device: str, threads: int, input_path: Path, output_pat
         raise NotImplementedError(item.op)
     spec = {"op": item.op, "device": device, "threads": threads,
             "inputs": [str(input_path)], "outputs": [str(output_path)],
-            "warmup": item.warmup, "repeat": item.repeat, "rank": item.rank}
+            "warmup": item.warmup, "repeat": item.repeat, "rank": item.rank,
+            # Where the oracle allocates its arrays: "managed" (its default) or "device". Set per run.
+            "allocator": os.environ.get("NOA_BENCH_ALLOCATOR", "managed")}
     a = item.args
     if item.op == "fft.r2c":
         spec |= {"shape": list(item.shape)}
@@ -100,6 +103,7 @@ def _run_one(item: Item, oracle: Path, workdir: Path, device: str, threads: int,
     result = {
         "key": item.key, "case": item.case_id, "op": item.op, "rank": item.rank, "shape": list(item.shape),
         "n_elements": item.n_elements, "side": "cpp", "backend": device, "threads": threads,
+        "allocator": os.environ.get("NOA_BENCH_ALLOCATOR", "managed"),
         "warmup": timing["warmup"], "repeat": timing["repeat"],
         "first_call_s": timing["first_call_s"], "times_s": timing["times_s"],
     }
