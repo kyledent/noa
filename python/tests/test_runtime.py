@@ -254,7 +254,7 @@ def test_variance_along_axes_is_in_the_precision_of_the_array(xp, rng, dtype, ax
         assert got.shape == expected_shape and root.shape == expected_shape
         got, root = got.reshape([x.shape[a] for a in kept]), root.reshape([x.shape[a] for a in kept])
         moved = np.moveaxis(x, kept, range(len(kept)))
-        eps = np.finfo(x.real.dtype).eps
+        eps = float(np.finfo(x.real.dtype).eps)  # pytest.approx refuses a NumPy float16 tolerance
         for index in np.ndindex(*got.shape):
             expected = reference_variance(moved[index], ddof)
             assert got[index] == pytest.approx(expected, rel=2 * eps)
