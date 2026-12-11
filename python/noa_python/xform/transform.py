@@ -35,6 +35,7 @@ import numpy as np
 
 from ..backend import array_namespace, block_elements, for_each_block, is_cupy
 from .interpolation import Border, Interp, interpolate
+from .texture import Texture, transform_texture
 
 #: Output elements (batches included) transformed at a time. Bounds the temporaries of the interpolation.
 _BLOCK_ELEMENTS = 1 << 20
@@ -104,6 +105,37 @@ def _transform_gpu(xp, input, element, matrix_batch, coord_dtype, rank, interp, 
     )
 
 
+def _transform_texture(texture: Texture, inverse_matrices, rank: int, output_shape):
+    """:func:`transform` of a texture: the method, the border and the constant are the texture's."""
+    if texture.rank != rank:
+        raise ValueError(f"a {rank}-D transform needs a {rank}-D texture, but its rank is {texture.rank}")
+    if not texture.is_hardware:  # the result is that of the plain method on the array
+        return transform(
+            texture._array, inverse_matrices, rank=rank, interp=texture.interp.erase_fast(),
+            border=texture.border, cvalue=texture.cvalue, output_shape=output_shape,
+        )
+    import cupy as xp
+
+    first = len(texture.shape) - rank
+    if output_shape is None:
+        output_shape = texture.shape[first:]
+    output_shape = tuple(int(s) for s in output_shape)
+    if len(output_shape) != rank or any(s <= 0 for s in output_shape):
+        raise ValueError(f"output_shape should be {rank} positive sizes, but got {output_shape}")
+    element, matrix_batch, coord_dtype = _matrix_elements(xp, inverse_matrices, rank)
+    n_batch = max(first, len(matrix_batch))
+    in_batch = (1,) * (n_batch - first) + texture.shape[:first]
+    padded = (1,) * (n_batch - len(matrix_batch)) + tuple(matrix_batch)
+    out_batch = np.broadcast_shapes(in_batch, padded) if matrix_batch else in_batch
+    n_matrices = math.prod(matrix_batch) if matrix_batch else 1
+    matrices = xp.empty((n_matrices, rank, rank + 1), dtype=coord_dtype)
+    for r in range(rank):
+        for c in range(rank + 1):
+            matrices[:, r, c] = xp.asarray(element(r, c), dtype=coord_dtype).reshape(-1)
+    which = xp.arange(n_matrices, dtype=xp.int64).reshape(padded if matrix_batch else (1,) * n_batch)
+    return transform_texture(xp, texture, matrices, which, in_batch, out_batch, output_shape)
+
+
 def transform(
     input,
     inverse_matrices,
@@ -120,7 +152,9 @@ def transform(
     ----------
     input:
         ``(B.., H, W)`` for ``rank=2`` or ``(B.., D, H, W)`` for ``rank=3``; float32, float64,
-        complex64 or complex128.
+        complex64 or complex128. Or a :class:`~noa_python.xform.Texture` of that rank: its
+        method, border and constant are then used, and ``interp``, ``border`` and ``cvalue``
+        are ignored, as in noa.
     inverse_matrices:
         The inverse affine matrices, mapping output to input coordinates, in ``(z, y, x)``
         order: ``(R, R + 1)`` (truncated) or ``(R + 1, R + 1)`` with ``R = rank``; the last row
@@ -149,6 +183,8 @@ def transform(
     """
     if rank not in (2, 3):
         raise ValueError(f"rank should be 2 or 3, but got {rank}")
+    if isinstance(input, Texture):
+        return _transform_texture(input, inverse_matrices, rank, output_shape)
     xp = array_namespace(input)
     if input.ndim < rank:
         raise ValueError(f"a {rank}-D transform needs an input with {rank} or more axes, got {input.ndim}")

@@ -62,7 +62,7 @@ CTF or filter itself (float32).
 | `signal.phase_shift` | `shape`, `shift` (`[y, x]` or `[z, y, x]`, read as float32), `fftfreq_cutoff` | `noa::signal::phase_shift_2d`, `phase_shift_3d` |
 | `signal.standardize_ifft` | `shape`, `rank`, `norm` | `noa::signal::standardize_ifft` |
 | `xform.cubic_bspline_prefilter` | `shape`, `rank` | `noa::xform::cubic_bspline_prefilter` |
-| `xform.transform` | `shape`, `matrix` (inverse, truncated, row by row in `(z, y, x)` order: 6 values for 2-D, 12 for 3-D), `interp` (`nearest`, `linear`, `cubic`, `cubic_bspline`, `lanczos4/6/8`), `border` (`zero`, `value`, `clamp`, `periodic`, `mirror`, `reflect`), `cvalue` | `noa::xform::transform_2d`, `transform_3d`; no prefilter is applied |
+| `xform.transform` | `shape`, `matrix` (inverse, truncated, row by row in `(z, y, x)` order: 6 values for 2-D, 12 for 3-D), `interp` (`nearest`, `linear`, `cubic`, `cubic_bspline`, `lanczos4/6/8`, and `nearest_fast`, `linear_fast`, `cubic_bspline_fast`), optional `texture` (true: the input is wrapped in a `noa::xform::Texture`, not prefiltered, made once before the first call), `border` (`zero`, `value`, `clamp`, `periodic`, `mirror`, `reflect`), `cvalue` | `noa::xform::transform_2d`, `transform_3d`; no prefilter is applied |
 | `signal.convolve` | `shape`, `filter_shape`, `rank`, `border` (`zero`, `reflect`); two inputs | `noa::signal::convolve` |
 | `signal.cross_correlation_map` | `shape`, `rank`, `mode` (`conventional`, `phase`, `double_phase`, `mutual`), `norm`; two `h` spectra | `noa::signal::cross_correlation_map<"h2fc">` |
 | `signal.cross_correlation_peak` | `shape`, `rank` (2, 3), `registration_radius`, `maximum_lag` (per axis) | `noa::signal::cross_correlation_peak_2d/3d<"fc2fc">`; writes `rank` coordinates then the value |

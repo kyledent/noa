@@ -9,8 +9,8 @@ import math
 
 import numpy as np
 import pytest
-from conftest import to_np
-from oracle import requires_oracle, run_oracle
+from conftest import _CUPY, to_np
+from oracle import oracle_device, requires_oracle, run_oracle
 
 from noa_python import fft as nf
 from noa_python import signal as ns
@@ -138,3 +138,37 @@ def test_transform_matches_noa(xp, tmp_path, rng, rank, interp, border):
         assert (diff > 0).mean() < 2e-3  # a coordinate on a half may round either way
     else:
         assert diff.max() <= 1e-4
+
+
+@pytest.mark.parametrize("border", ["zero", "clamp", "periodic", "mirror"])
+@pytest.mark.parametrize("interp", ["nearest_fast", "linear_fast", "cubic_bspline_fast"])
+@pytest.mark.parametrize("rank", [2, 3])
+def test_transform_of_a_texture_matches_noa(tmp_path, rng, rank, interp, border):
+    """Both sides read through the texture hardware of the same device."""
+    if oracle_device() != "gpu" or _CUPY is None:
+        pytest.skip("needs noa on a GPU (NOA_ORACLE_DEVICE=gpu) and CuPy")
+    shape = (1, 1, 48, 52) if rank == 2 else (1, 20, 22, 24)
+    center = np.array(shape[4 - rank:], dtype=np.float64) // 2
+    rotation = nx.rotate(math.radians(33.0)) if rank == 2 else nx.euler2matrix(np.radians([20.0, 35.0, -50.0]), axes="zyz")
+    forward = (
+        nx.translate(center)
+        @ nx.translate(np.array([1.5, -2.25, 3.0][:rank]))
+        @ nx.affine(rotation)
+        @ nx.affine(nx.scale(np.array([0.9, 1.1, 1.2][:rank])))
+        @ nx.translate(-center)
+    )
+    inverse = np.linalg.inv(forward)[:rank].astype(np.float32)
+    x = rng.normal(size=shape).astype(np.float32)
+    (expected,), _ = run_oracle(
+        tmp_path, "xform.transform", [x], [shape], shape=shape, matrix=[float(v) for v in inverse.ravel()],
+        interp=interp, border=border, texture=True,
+    )
+    texture = nx.Texture(_CUPY.asarray(x[0, 0] if rank == 2 else x[0]), interp, rank=rank, border=border, prefilter=False)
+    assert texture.is_hardware
+    got = to_np((nx.transform_2d if rank == 2 else nx.transform_3d)(texture, inverse))
+    diff = abs(got - expected.reshape(got.shape))
+    # noa's kernel contracts multiply-adds, so a coordinate may differ by a rounding: where that
+    # crosses a step of the 8-bit lerp fraction (or a half, for nearest) the two differ by a step.
+    assert (diff > 1e-4).mean() < 0.02
+    if interp != "nearest_fast":
+        assert diff.max() <= rank * 2 * abs(x).max() / 256

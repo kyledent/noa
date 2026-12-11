@@ -384,6 +384,9 @@ namespace {
         if (name == "lanczos4") return nx::Interp::LANCZOS4;
         if (name == "lanczos6") return nx::Interp::LANCZOS6;
         if (name == "lanczos8") return nx::Interp::LANCZOS8;
+        if (name == "nearest_fast") return nx::Interp::NEAREST_FAST;
+        if (name == "linear_fast") return nx::Interp::LINEAR_FAST;
+        if (name == "cubic_bspline_fast") return nx::Interp::CUBIC_BSPLINE_FAST;
         throw std::runtime_error("unknown interp: " + name);
     }
 
@@ -409,9 +412,25 @@ namespace {
             .cvalue = static_cast<f32>(f64_or(call, "cvalue", 0)),
         };
         const auto input = call.read<f32>(0, shape);
+        // "texture": true wraps the input in a noa Texture with the interp, border and cvalue of the call
+        // (not prefiltered), made once on the device of the input, before the first transform.
+        const auto as_texture = call.spec["texture"] and call.spec["texture"].as<bool>();
+        const auto texture_options = nx::TextureCTorOptions<f32>{
+            .border = options.border, .cvalue = options.cvalue, .prefilter = false,
+        };
+        std::optional<nx::Texture<2, f32, 4>> texture_2d;
+        std::optional<nx::Texture<3, f32, 4>> texture_3d;
         execute_on(call, input, [&](const auto& x) {
             auto output = call.out<f32>(shape);
-            if (values.size() == 6)
+            if (as_texture and values.size() == 6) {
+                if (not texture_2d)
+                    texture_2d.emplace(Array<f32, 4>(x), x.device(), options.interp, texture_options);
+                nx::transform_2d(*texture_2d, output, Mat<f32, 2, 3>::from_pointer(values.data()), options);
+            } else if (as_texture and values.size() == 12) {
+                if (not texture_3d)
+                    texture_3d.emplace(Array<f32, 4>(x), x.device(), options.interp, texture_options);
+                nx::transform_3d(*texture_3d, output, Mat<f32, 3, 4>::from_pointer(values.data()), options);
+            } else if (values.size() == 6)
                 nx::transform_2d(x, output, Mat<f32, 2, 3>::from_pointer(values.data()), options);
             else if (values.size() == 12)
                 nx::transform_3d(x, output, Mat<f32, 3, 4>::from_pointer(values.data()), options);

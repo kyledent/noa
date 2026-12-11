@@ -102,5 +102,6 @@ from .symmetry import (  # noqa: F401
     symmetrize_2d,
     symmetrize_3d,
 )
+from .texture import Texture  # noqa: F401
 from .transform import transform_2d, transform_3d  # noqa: F401
 from .transform_spectrum import transform_spectrum_2d, transform_spectrum_3d  # noqa: F401
