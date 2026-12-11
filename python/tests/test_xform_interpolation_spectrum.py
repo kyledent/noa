@@ -367,16 +367,50 @@ def test_interpolator_class_and_errors(xp, rng):
         nis.interpolate_spectrum("f", xp.asarray(full), xp.zeros((3, 4)), shape)
 
 
-def test_window_inbound_test_as_in_the_source(xp):
+def window_inbound_by_definition(interp, bounds, frequency, is_flipped, is_rfft):
+    """Every sample of the window, negated on its own where it has to be, against the bounds."""
+    size = Interp.parse(interp).window_size()
+    start, end = -((size - 1) // 2), size // 2
+    lowest, highest = bounds
+    n = frequency.shape[-1]
+    answers = []
+    for k in np.floor(frequency).astype(np.int64):
+        ok = True
+        for offsets in np.ndindex(*(size,) * n):
+            tap = k + np.array(offsets) + start
+            if is_rfft and not is_flipped and tap[-1] < 0:
+                tap = -tap
+            ok = ok and all(lowest[a] <= tap[a] < highest[a] for a in range(n))
+        answers.append(ok)
+    assert end - start + 1 == size
+    return np.array(answers)
+
+
+@pytest.mark.parametrize("interp", ["linear", "cubic", "lanczos6"])
+@pytest.mark.parametrize("is_flipped,is_rfft", [(False, True), (True, True), (False, False)])
+@pytest.mark.parametrize("shape", [(8, 8), (9, 12), (6, 7, 8)])
+def test_window_inbound_test_is_the_definition(xp, rng, shape, is_flipped, is_rfft, interp):
+    """The upper bound is exclusive in the source (a window ending on the highest frequency is
+    refused), and so it is in the definition above."""
+    bounds = frequency_bounds(shape, rfft=is_rfft)
+    half = np.array(shape) / 2 + 3
+    f = rng.uniform(-half, half, size=(600, len(shape)))
+    if is_flipped:
+        f[f[:, -1] < 0] *= -1
+    got = to_np(nis.is_interpolation_spectrum_window_inbound(
+        interp, bounds, xp.asarray(f), is_flipped=is_flipped, is_rfft=is_rfft))
+    expected = window_inbound_by_definition(interp, bounds, f, is_flipped, is_rfft)
+    np.testing.assert_array_equal(got, expected)
+    assert not expected.all()
+    assert expected.any() or interp == "lanczos6"
+
+
+def test_window_inbound_examples(xp):
     bounds = frequency_bounds((8, 8), rfft=False)  # (-4, -4), (3, 3)
     f = xp.asarray([[0.5, 0.5], [2.2, 0.5], [1.9, 0.5], [-4.0, 0.5], [-4.5, 0.5], [3.2, -0.5], [3.2, 0.5]])
-    got = to_np(nis.is_interpolation_spectrum_window_inbound("linear", bounds, f))
-    # k + 1 >= 3 is "not inbound": the window ending on the highest frequency is refused (2.2),
-    # although it is inside. Where kx < 0 the floored frequency is negated: (3.2, -0.5) is
-    # tested as (-3, 1) and accepted, although the window it stands for reads ky = 4.
-    np.testing.assert_array_equal(got, [True, False, True, True, False, True, False])
-    flipped = to_np(nis.is_interpolation_spectrum_window_inbound("linear", bounds, f, is_flipped=True))
-    np.testing.assert_array_equal(flipped, [True, False, True, True, False, False, False])
+    got = to_np(nis.is_interpolation_spectrum_window_inbound("linear", bounds, f, is_rfft=False))
+    # k + 1 >= 3 is "not inbound": the window ending on the highest frequency is refused (2.2).
+    np.testing.assert_array_equal(got, [True, False, True, True, False, False, False])
     ints = xp.asarray([[0, 0], [-3, 0], [-4, 0], [1, 1], [0, 2]])
     np.testing.assert_array_equal(
         to_np(nis.is_interpolation_spectrum_window_inbound("cubic", bounds, ints, is_flipped=True)),

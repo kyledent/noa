@@ -22,11 +22,11 @@ Rounding rules, read from the C++:
 
 The ``_FAST`` methods exist for GPU texture hardware in noa's CUDA backend. Without a texture
 (noa's CPU backend, and its CUDA backend when given plain arrays) they are the same as the plain
-methods, and that is what they are here. Texture hardware is not emulated.
+methods, and that is what they are in this module. ``texture.Texture`` is the texture.
 
 Not ported: the Fourier-space interpolators (``interpolate_spectrum``,
-``interpolate_spectrum_using_texture``, ``InterpolatorSpectrum``), the texture paths
-(``interpolate_using_texture``) and the compile-time ``InterpSet``/``BorderSet``.
+``interpolate_spectrum_using_texture``, ``InterpolatorSpectrum``) and the compile-time
+``InterpSet``/``BorderSet``. ``interpolate_using_texture`` is in ``texture``.
 """
 from __future__ import annotations
 

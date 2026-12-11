@@ -505,11 +505,15 @@ namespace noa::xform {
         }
     }
 
-    /// Returns whether the interpolation spectrum window around the given flipped (integer) frequency is fully inbound.
+    /// Returns whether the interpolation spectrum window around the given (integer) frequency is fully inbound.
     /// If true, the interpolation functions can be called with ASSUME_INBOUND=true.
     /// If false, the interpolation window is either entirely out-of-bounds OR
     /// at the edge of the array boundary with a least one element/axis inbound.
-    template<Interp INTERP, bool IS_FLIPPED = false,
+    /// \tparam IS_FLIPPED  The frequency was already flipped to x >= 0 (early flip): the window is read as is.
+    /// \tparam IS_RFFT     Non-redundant input. Without an early flip, each sample of the window is flipped on its own
+    ///                     when its x < 0, so a window straddling x = 0 reads both the window and its negation.
+    ///                     Redundant (full) inputs are never flipped.
+    template<Interp INTERP, bool IS_FLIPPED = false, bool IS_RFFT = true,
              usize N, nt::sinteger SInt, nt::any_of<f32, f64, SInt> Coord, usize A0, usize A1>
         requires (1 <= N and N <= 3)
     [[nodiscard]] NOA_FHD constexpr auto is_interpolation_spectrum_window_inbound(
@@ -520,30 +524,38 @@ namespace noa::xform {
         constexpr SInt START = -(SIZE - 1) / 2;
         constexpr SInt END = SIZE / 2;
 
-        SInt sign;
-        if constexpr (not IS_FLIPPED) {
-            if (frequency[N - 1] < 0)
-                sign = -1;
-            else
-                sign = 1;
-        } else {
-            (void) sign;
-        }
-
+        Vec<SInt, N> int_frequency;
         for (usize i{}; i < N; ++i) {
-            SInt int_frequency;
             if constexpr (nt::same_as<Coord, SInt>)
-                int_frequency = frequency[i];
+                int_frequency[i] = frequency[i];
             else
-                int_frequency = static_cast<SInt>(floor(frequency[i]));
-
-            if constexpr (not IS_FLIPPED)
-                int_frequency *= sign;
-
-            if (int_frequency + START < bounds.first[i] or int_frequency + END >= bounds.second[i])
-                return false;
+                int_frequency[i] = static_cast<SInt>(floor(frequency[i]));
         }
-        return true;
+        auto is_inbound = [&](usize i, SInt first, SInt last) {
+            return first >= bounds.first[i] and last < bounds.second[i];
+        };
+
+        if constexpr (IS_FLIPPED or not IS_RFFT) {
+            for (usize i{}; i < N; ++i)
+                if (not is_inbound(i, int_frequency[i] + START, int_frequency[i] + END))
+                    return false;
+            return true;
+        } else {
+            // Samples with x >= 0 are read at the window's indices, samples with x < 0 at their negation.
+            const SInt x = int_frequency[N - 1];
+            const bool reads_window = x + END >= 0;
+            const bool reads_negated = x + START < 0;
+            for (usize i{}; i < N - 1; ++i) {
+                const SInt f = int_frequency[i];
+                if (reads_window and not is_inbound(i, f + START, f + END))
+                    return false;
+                if (reads_negated and not is_inbound(i, -f - END, -f - START))
+                    return false;
+            }
+            // Along x, only the non-negative indices are read: x + END, and -(x + START) once flipped.
+            const SInt x_last = max(reads_window ? x + END : SInt{0}, reads_negated ? -(x + START) : SInt{0});
+            return x_last < bounds.second[N - 1];
+        }
     }
 
     /// Interpolates the 1d|2d|3d input spectrum at the given coordinates.
@@ -659,7 +671,7 @@ namespace noa::xform {
             if constexpr (ASSUME_INBOUND)
                 is_window_inbound = true;
             else if constexpr (OPTIMISTIC_INBOUND_CHECK)
-                is_window_inbound = is_interpolation_spectrum_window_inbound<INTERP, FLIP_EARLY>(bounds, indices);
+                is_window_inbound = is_interpolation_spectrum_window_inbound<INTERP, FLIP_EARLY, IS_RFFT>(bounds, indices);
             else
                 is_window_inbound = false;
 
