@@ -43,6 +43,25 @@ def _matrices(item: Item, xp):
     return xp.asarray(np.linalg.inv(fwd).astype(np.float32))
 
 
+def spectrum_inverse_rotation(item: Item) -> np.ndarray:
+    """Inverse rotation for transform_spectrum (2x2, or 3x3 about z), float32, row-major (z, y, x)."""
+    angle = math.radians(item.args.get("rotate_deg", 0.0))
+    c, s = math.cos(angle), math.sin(angle)
+    rot = np.array([[c, -s], [s, c]]) if item.rank == 2 else np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+    return rot.T.astype(np.float32)   # a rotation's inverse is its transpose
+
+
+def polar_shape(item: Item) -> list[int]:
+    """Polar grid for cartesian2polar: as many angles as rows, half as many radii as columns."""
+    b, _, h, w = item.shape
+    return [b, 1, h, w // 2]
+
+
+def polar_centre(item: Item) -> list[float]:
+    _, _, h, w = item.shape
+    return [float(h // 2), float(w // 2)]
+
+
 def callable_for(item: Item, x, xp):
     """Return a zero-argument function performing the item's operation on x."""
     a = item.args
@@ -82,6 +101,14 @@ def callable_for(item: Item, x, xp):
         return lambda: transform(x, m, interp=interp)
     if op == "xform.cubic_bspline_prefilter":
         return lambda: nx.cubic_bspline_prefilter(x, rank=rank)
+    if op == "xform.transform_spectrum":
+        inverse = xp.asarray(spectrum_inverse_rotation(item))
+        return lambda: nx.transform_spectrum.transform_spectrum(
+            "hc2h", x, shape, inverse, None, rank=rank, interp=a["interp"], fftfreq_cutoff=a["fftfreq_cutoff"])
+    if op == "xform.cartesian2polar":
+        polar = polar_shape(item)
+        centre = polar_centre(item)
+        return lambda: nx.cartesian2polar(x, polar[2:], centre, interp=a["interp"])
     raise NotImplementedError(op)
 
 

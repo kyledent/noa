@@ -1,6 +1,7 @@
 # noa vs noa-python benchmark cases. One registry drives both sides: noa_bench turns each case into a
 # noa_python call and into a noa_oracle spec. Shapes are 4-D BDHW logical shapes (real-space).
-# Excluded until their C++ tests pass: transform_spectrum, Fourier insert/extract/rasterize.
+# Excluded until their C++ tests pass: Fourier insert/extract/rasterize. (transform_spectrum: included since noa
+# 0657a52f fixed its out-of-bounds read, F55.)
 
 defaults:
   warmup: 3
@@ -44,3 +45,12 @@ cases:
   - {id: xform.transform.lanczos8, op: xform.transform, interp: lanczos8,     input: real, rank: [2],
      rotate_deg: 33.0, shift: [4.25, -2.5, 1.75], sizes: [2d_xform]}
   - {id: xform.prefilter,         op: xform.cubic_bspline_prefilter, input: real, rank: [2, 3], sizes: [2d, 3d]}
+  # Spectrum rotation (TransformSpectrum) and polar resampling (PolarTransform): the other iwise-launched transforms.
+  # The spectrum input is random complex data read as a centred half transform (hc); its values do not matter for
+  # timing, and both sides read the same file.
+  - {id: xform.transform_spectrum.linear, op: xform.transform_spectrum, interp: linear, input: rfft, rank: [2, 3],
+     rotate_deg: 27.0, fftfreq_cutoff: 0.45, sizes: [2d_xform, 3d_xform]}
+  - {id: xform.transform_spectrum.cubic,  op: xform.transform_spectrum, interp: cubic,  input: rfft, rank: [2, 3],
+     rotate_deg: 27.0, fftfreq_cutoff: 0.45, sizes: [2d_xform, 3d_xform]}
+  - {id: xform.cartesian2polar.linear,    op: xform.cartesian2polar, interp: linear, input: real, rank: [2],
+     sizes: [2d_xform]}

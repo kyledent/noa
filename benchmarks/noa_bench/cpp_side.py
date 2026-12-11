@@ -21,7 +21,8 @@ from .cases import Item
 
 # Ops the oracle implements (noa-python, 2026-12-09: fft at aa676d33, signal/xform at 7d2dfa14).
 SUPPORTED = {"fft.r2c", "fft.c2r", "fft.remap", "fft.resize", "signal.lowpass", "signal.bandpass",
-             "signal.phase_shift", "signal.standardize_ifft", "xform.cubic_bspline_prefilter", "xform.transform"}
+             "signal.phase_shift", "signal.standardize_ifft", "xform.cubic_bspline_prefilter", "xform.transform",
+             "xform.transform_spectrum", "xform.cartesian2polar"}
 
 
 def _resize_shape(item: Item) -> list[int]:
@@ -82,6 +83,14 @@ def spec_for(item: Item, device: str, threads: int, input_path: Path, output_pat
         rows = 2 if item.rank == 2 else 3
         spec |= {"shape": list(item.shape), "matrix": [float(v) for v in m[:rows].ravel()],
                  "interp": a["interp"], "border": "zero", "cvalue": 0.0}
+    elif item.op == "xform.transform_spectrum":
+        from .python_side import spectrum_inverse_rotation
+        spec |= {"shape": list(item.shape), "matrix": [float(v) for v in spectrum_inverse_rotation(item).ravel()],
+                 "interp": a["interp"], "fftfreq_cutoff": a["fftfreq_cutoff"], "dtype": "c32"}
+    elif item.op == "xform.cartesian2polar":
+        from .python_side import polar_centre, polar_shape
+        spec |= {"shape": list(item.shape), "polar_shape": polar_shape(item), "center": polar_centre(item),
+                 "interp": a["interp"]}
     return spec
 
 
