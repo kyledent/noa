@@ -25,3 +25,7 @@ target_link_libraries(fft_decomp PRIVATE noa::noa FFTW3::fftw3f)
 if (NOA_ENABLE_CUDA)
     set_target_properties(fft_decomp PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 endif ()
+
+# fft_threads: raw FFTW thread sweep (calls no noa code; links the same FFTW build noa uses).
+add_executable(fft_threads fft_threads.cpp)
+target_link_libraries(fft_threads PRIVATE noa::noa FFTW3::fftw3f)   # noa::noa only for its OpenMP/FFTW link flags
