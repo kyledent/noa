@@ -782,6 +782,20 @@ def test_tiff_stack_from_three_axes(tiff, tmp_path, rng):
         assert len(tif.pages) == 4
 
 
+def test_resolution_is_stored_as_the_closest_fraction():
+    from noa_python.io.image import _to_rational
+
+    assert _to_rational(1.0e8) == (100000000, 1)
+    assert _to_rational(1.0e8 / 2.0) == (50000000, 1)
+    numerator, denominator = _to_rational(1.0e8 / 3.0)
+    assert abs(numerator / denominator - 1.0e8 / 3.0) < 1e-3 and denominator <= 128
+    numerator, denominator = _to_rational(0.3)
+    assert abs(numerator / denominator - 0.3) < 1e-12
+    assert all(0 < v < 2**32 for v in _to_rational(4.0e9) + _to_rational(1.0e-9 * 2**31))
+    with pytest.raises(ValueError):
+        _to_rational(5.0e9)
+
+
 def test_tiff_spacing_stats_and_conversion(tiff, tmp_path, rng):
     a = rng.uniform(-300, 300, size=(2, 1, 5, 6)).astype(np.float32)
     path = tmp_path / "a.tif"

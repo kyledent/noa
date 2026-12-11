@@ -30,6 +30,7 @@ import os
 import sys
 import warnings
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import NamedTuple
 
 import numpy as np
@@ -413,6 +414,21 @@ def _rational(value) -> float:
     return float(value)
 
 
+def _to_rational(value: float) -> tuple[int, int]:
+    """The closest fraction of two unsigned 32-bit integers, as a TIFF RATIONAL holds.
+
+    Given as integers so that the writer stores it as it is: some versions of tifffile turn a
+    float into a fraction with a small denominator, which moved a spacing of 3 to 3.0035.
+    """
+    limit = 2**32 - 1
+    if not 0 < value <= limit:
+        raise ValueError(f"a resolution of {value} per cm cannot be stored in a TIFF file")
+    fraction = Fraction(value).limit_denominator(max(1, min(limit, int(limit / value))))
+    if fraction.numerator == 0:
+        raise ValueError(f"a resolution of {value} per cm cannot be stored in a TIFF file")
+    return fraction.numerator, fraction.denominator
+
+
 def _tiff_page_info(page, index: int):
     if page.is_tiled:
         raise ValueError("only images divided in strips are supported, not tiles")
@@ -504,7 +520,8 @@ def _tiff_write(path: str, data: np.ndarray, spacing, compression: str, stats: I
     if not np.allclose((height_spacing, width_spacing), 0):
         if height_spacing <= 0 or width_spacing <= 0:
             raise ValueError("the H and W spacing of a TIFF file should both be set, or neither")
-        options.update(resolution=(1.0e8 / width_spacing, 1.0e8 / height_spacing), resolutionunit=3)  # per cm
+        options.update(resolution=(_to_rational(1.0e8 / width_spacing), _to_rational(1.0e8 / height_spacing)),
+                       resolutionunit=3)  # per cm
     with tifffile.TiffWriter(path) as tif:
         for image in data[:, 0]:
             tif.write(np.ascontiguousarray(image), **options)
