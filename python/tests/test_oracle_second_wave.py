@@ -143,16 +143,7 @@ def test_transform_spectrum_matches_noa(xp, tmp_path, rng, rank, with_shift, int
         "hc2h", xp.asarray(hc), shape, inverse, None if shift is None else np.asarray(shift, dtype=np.float32),
         rank=rank, interp=interp, fftfreq_cutoff=0.45,
     )
-    # noa decides once per element whether the whole interpolation window is inside the spectrum, and
-    # that test can say yes for a window that reaches one sample past the highest frequency: the C++
-    # then reads outside the spectrum. Those elements are left out; everything else has to agree.
-    grids = np.meshgrid(*[np.fft.fftfreq(n) for n in shape[4 - rank:-1]], np.arange(shape[-1] // 2 + 1) / shape[-1],
-                        indexing="ij")
-    source = np.stack(grids, axis=-1) @ inverse.astype(np.float64).T * np.array(shape[4 - rank:])
-    near_edge = (abs(source) >= np.array(shape[4 - rank:]) / 2 - 2).any(axis=-1)
-    assert near_edge.mean() < 0.4
-    inside = np.broadcast_to(~near_edge, hc.shape if rank == 3 else hc[:, 0].shape).reshape(hc.shape)
-    assert_close(np.where(inside, to_np(got), 0), np.where(inside, expected, 0), 1e-4 * abs(hc).max())
+    assert_close(to_np(got), expected, 1e-4 * abs(hc).max())
 
 
 @pytest.mark.parametrize("interp", ["linear", "cubic"])

@@ -38,12 +38,10 @@ What the C++ does, and this port with it:
   prefilter. The ``_FAST`` methods are the plain ones (no texture hardware).
 - Real spectra (e.g. power spectra) are read the same way, without the conjugation.
 
-One deliberate restriction: this port always checks every sample of the window against the
-bounds, which is noa's ``OPTIMISTIC_INBOUND_CHECK = false`` path. noa's default path first asks
+This port always checks every sample of the window against the bounds, which is noa's
+``OPTIMISTIC_INBOUND_CHECK = false`` path. noa's default path first asks
 :func:`is_interpolation_spectrum_window_inbound` whether the whole window is in bounds and then
-skips the per-sample checks; near the highest frequencies that test can answer yes for a window
-that is not (see its docstring), and the C++ then reads a sample that does not belong to the
-window. Away from the edges the two paths are the same.
+skips the per-sample checks. The two paths give the same values.
 
 Not ported: ``interpolate_spectrum_using_texture`` (GPU textures) and ``ASSUME_INBOUND``.
 """
@@ -96,7 +94,8 @@ def _and(a, b):
     return a if b is None else a & b
 
 
-def is_interpolation_spectrum_window_inbound(interp, bounds, frequency, *, is_flipped: bool = False):
+def is_interpolation_spectrum_window_inbound(interp, bounds, frequency, *, is_flipped: bool = False,
+                                             is_rfft: bool = True):
     """noa's test of whether an interpolation window is fully inside the frequency bounds.
 
     Parameters
@@ -110,24 +109,20 @@ def is_interpolation_spectrum_window_inbound(interp, bounds, frequency, *, is_fl
         Array ``(.., N)`` of frequencies in samples (floored) or of integer frequencies.
     is_flipped:
         True if the frequencies were already negated where ``kx < 0`` (the early flip of a half
-        layout). False: the function negates the floored frequency itself where ``kx < 0``.
+        layout): the window is tested as it is.
+    is_rfft:
+        Whether the spectrum is a half one (default). In a half spectrum without an early flip,
+        every sample of the window with ``kx < 0`` is read at its negation, so a window that
+        straddles ``kx = 0`` is tested both as it is and negated. A full spectrum is never
+        flipped: pass False.
 
     Returns
     -------
     Boolean array ``(..)``.
 
-    This is a faithful port, kept for reference; :func:`interpolate_spectrum` does not use it.
-    Two things to know about it, both read from the C++:
-
-    - the upper test is ``k + END >= highest`` (not ``>``), so a window that ends exactly on the
-      highest frequency is reported as not inbound. That errs on the safe side;
-    - with ``is_flipped=False`` the floor of the frequency is negated, not the frequency, and
-      the offsets of the window are not: where ``kx < 0`` the function tests the window
-      ``-floor(k) + START .. -floor(k) + END``. That is neither the window that is read in a full
-      layout (``floor(k) + START .. floor(k) + END``, never negated) nor the negated window of a
-      half layout (``-floor(k) - END .. -floor(k) - START``). Example: full layout, ``n = 8``
-      (bounds -4..3), LINEAR, ``kx < 0`` and ``ky`` in ``[3, 4)``: the answer is True, and the
-      window reads ``ky = 4``, which is out of bounds.
+    This follows the C++, and is kept for reference; :func:`interpolate_spectrum` does not use
+    it. The upper test is ``k + END >= highest`` (not ``>``), so a window that ends exactly on
+    the highest frequency is reported as not inbound. That errs on the safe side.
     """
     interp = Interp.parse(interp)
     _, start, end = _window(interp)
@@ -138,15 +133,28 @@ def is_interpolation_spectrum_window_inbound(interp, bounds, frequency, *, is_fl
         ints = frequency.astype(xp.int64)
     else:
         ints = xp.floor(frequency).astype(xp.int64)
-    if not is_flipped:
-        sign = xp.where(frequency[..., n - 1] < 0, -1, 1).astype(xp.int64)
-        ints = ints * sign[..., None]
+
+    def inside(axis, first, last):
+        return (first >= int(lowest[axis])) & (last < int(highest[axis]))
+
+    if is_flipped or not is_rfft:
+        inbound = None
+        for axis in range(n):
+            k = ints[..., axis]
+            inbound = _and(inbound, inside(axis, k + start, k + end))
+        return inbound
+    # Samples with kx >= 0 are read at the indices of the window, samples with kx < 0 at their negation.
+    x = ints[..., n - 1]
+    reads_window = x + end >= 0
+    reads_negated = x + start < 0
     inbound = None
-    for axis in range(n):
+    for axis in range(n - 1):
         k = ints[..., axis]
-        ok = ~((k + start < int(lowest[axis])) | (k + end >= int(highest[axis])))
-        inbound = ok if inbound is None else inbound & ok
-    return inbound
+        ok = (~reads_window | inside(axis, k + start, k + end)) & (~reads_negated | inside(axis, -k - end, -k - start))
+        inbound = _and(inbound, ok)
+    # Along x only the indices that are not negative are read: x + END, and -(x + START) once flipped.
+    x_last = xp.maximum(xp.where(reads_window, x + end, 0), xp.where(reads_negated, -(x + start), 0))
+    return _and(inbound, x_last < int(highest[n - 1]))
 
 
 def interpolate_spectrum(
