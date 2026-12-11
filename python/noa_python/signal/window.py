@@ -98,9 +98,12 @@ def _generate(sampler, n_elements: int, normalize: bool, half_window: bool, dtyp
     window = sampler(xp, i)  # float64
     output = window.astype(T)
     if normalize:
-        # noa accumulates the sum in double precision, in index order; this sum is pairwise, so
-        # it can differ from noa's in the last place.
-        output = output / T(float(window.sum()))
+        # noa accumulates the sum in double precision, in index order. The array libraries sum
+        # in another order (and Python's sum() compensates), which can move the last place.
+        total = 0.0
+        for sample in window.tolist():
+            total += sample
+        output = output / T(total)
     return output
 
 

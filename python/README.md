@@ -105,16 +105,16 @@ Every test that takes the `xp` fixture runs once per backend. Three kinds of ref
 |---|---|
 | `fft`: layouts, index/frequency helpers, `remap`, `resize`, `r2c`/`c2r`/`c2c`, `next_fast_size` | ported; references 1, 2 and 4 |
 | `signal`: `CTFIsotropic`, `CTFAnisotropic`, `ctf_isotropic`, `ctf_anisotropic`, `relativistic_electron_wavelength`; `phase_shift`; `lowpass`, `highpass`, `bandpass`; `filter_spectrum`; `standardize_ifft`; `window_gaussian`, `window_blackman`, `window_sinc`; `convolve`, `convolve_separable`; `cross_correlation_map`, `cross_correlation_peak(s)`, `cross_correlation_score(s)` | ported; references 1, 2 and 4 (none for cross-correlation) |
-| `signal`: median filter | ported (CuPy path not yet run) |
-| `xform`: symmetry (cyclic), Fourier interpolation correction | ported (CuPy path not yet run) |
+| `signal`: median filter | ported |
+| `xform`: symmetry (cyclic), Fourier interpolation correction | ported |
 | `xform`: Fourier slice rasterisation, insertion, extraction, insert-and-extract | ported; agree with noa-data's reference volumes to float32 round-off, except the stale extraction file noa itself skips. In one rotation case 19 elements of the stored file are 7.4e-4 to 7.8e-4 from the library as it is now (within the relative tolerance of noa's own test); on those inputs the port gives the library's output exactly, on NumPy and CuPy (reference 2). |
-| `xform`: real-space projection (backward, forward, fused), shapes and `draw_2d/3d` | ported; agree with all of noa-data's shape and projection files within noa's tolerances. CuPy path not yet run. |
-| `signal`: FSC | written afresh, not a reproduction (see D30); verified against a brute-force full-spectrum computation. CuPy path not yet run. |
+| `xform`: real-space projection (backward, forward, fused), shapes and `draw_2d/3d` | ported; agree with all of noa-data's shape and projection files within noa's tolerances. |
+| `signal`: FSC | written afresh, not a reproduction (see D30); verified against a brute-force full-spectrum computation. |
 | `xform`: matrices (`scale`, `rotate`, `rotate_x/y/z`, `translate`, `affine`, `linear`), Euler angles (`euler2matrix`, `matrix2euler`), `Interp`, `Border`, real-space interpolation (nearest, linear, cubic, cubic B-spline, Lanczos 4/6/8), `cubic_bspline_prefilter`, `transform_2d/3d`; quaternions; `cartesian2polar`, `polar2cartesian`; spectrum interpolation, `transform_spectrum_2d/3d`, `spectrum2polar`; `rotational_average`, `equiphase_average`, `equiphase_rescale_1d`, `equiphase_rescale_and_average_1d` | ported; references 1, 2 and 4 (none for quaternions and the averages) |
 | `noa_python.median`, `normalize`, `normalize_per_batch`, `extract_subregions`, `Norm`, `variance`, `stddev`, `resize`, `shape2borders` (noa's runtime), `fft.alias_to_real` | ported; reference 1 (definitions read from the C++). Compared with the library through the oracle on float32 data (all but `alias_to_real` and `shape2borders`). `variance` and `stddev` take floating-point and complex arrays, not integers. Along axes, noa reduces one axis or every axis but the first and refuses other sets; the port takes any set of axes. The rest of noa's runtime (reductions, element-wise operators, `insert_subregions`) is not ported: the array library does it. |
 | `xform.Texture` and the `_FAST` interpolation modes, in `transform_2d/3d` | ported; reference 2 on a GPU (noa's own textures) |
 | `xform`: textures in the polar, symmetry, projection and spectrum functions | not ported (pass the array: the `_FAST` names then select the plain method) |
-| `io`: `read_image`, `write_image`, `ImageFile` (read-only), encodings | ported on `mrcfile`/`tifffile`. MRC is tested against struct-packed headers and the tests' own reader/writer. The TIFF path and the CuPy transfer have not been run yet. |
+| `io`: `read_image`, `write_image`, `ImageFile` (read-only), encodings | ported on `mrcfile`/`tifffile`. MRC is tested against struct-packed headers and the tests' own reader/writer.  |
 
 ## Porting rules
 

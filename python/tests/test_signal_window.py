@@ -108,6 +108,38 @@ def test_normalize_divides_by_the_sum_of_what_is_returned(xp, name, n, dtype):
     np.testing.assert_allclose(half.sum(dtype=np.float64), 1.0, rtol=0, atol=sum_atol)
 
 
+def _in_order_sum(values):
+    total = 0.0
+    for value in values.tolist():
+        total += value
+    return total
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("half_window", [False, True])
+def test_normalization_divides_by_the_sum_taken_in_index_order(xp, dtype, half_window):
+    """noa adds the double-precision samples one by one; the quotient is then exact.
+
+    The width grows with the size, so that no sample is subnormal in single precision: a GPU
+    may flush those to zero, which is not what is under test here.
+    """
+    for n in list(range(1, 65)) + [127, 128, 129, 255, 1000, 4097]:
+        stddev = max(1.0, n / 6)
+        raw = to_np(nw.window_gaussian(n, stddev, half_window=half_window, dtype=np.float64, xp=xp))
+        expected = raw.astype(dtype) / dtype(_in_order_sum(raw))
+        got = to_np(nw.window_gaussian(n, stddev, normalize=True, half_window=half_window, dtype=dtype, xp=xp))
+        np.testing.assert_array_equal(got, expected)
+
+
+def test_control_the_order_of_the_sum_matters():
+    """The check above can fail: the library's own sum differs from the in-order one for some sizes."""
+    differing = 0
+    for n in range(2, 4098):
+        raw = nw.window_gaussian(n, max(1.0, n / 6), dtype=np.float64)
+        differing += float(raw.sum()) != _in_order_sum(raw)
+    assert differing > 0
+
+
 def test_control_normalized_half_is_not_the_tail_of_the_normalized_full(xp):
     """The check above can fail: the two normalisations differ by about a factor of two."""
     full = to_np(nw.window_gaussian(21, 3.7, normalize=True, dtype=np.float64, xp=xp))
