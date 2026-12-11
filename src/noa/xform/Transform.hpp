@@ -8,6 +8,11 @@
 #include "noa/xform/Utils.hpp"
 
 namespace noa::xform::details {
+    /// Minimum number of output elements given to one CPU thread by the transforms. Each output element interpolates
+    /// (up to 8^N taps for Lanczos-8), so the iwise default (2^20 indices per thread, sized for elementwise work) kept
+    /// every output up to 1024^2 or 64^3 on one CPU thread, and 128^3 on two.
+    inline constexpr isize OUTPUT_ELEMENTS_PER_CPU_THREAD = 16'384;
+
     template<usize B, usize R,
              nt::integer Index,
              nt::readable_nd<B> Xform,
@@ -101,6 +106,7 @@ namespace noa::xform::details {
                 iwise<IwiseCompileOptions{
                     .generate_cpu = not IS_GPU,
                     .generate_gpu = IS_GPU,
+                    .cpu_number_of_indices_per_threads = OUTPUT_ELEMENTS_PER_CPU_THREAD,
                 }>(output_span.shape(), output.device(),
                    op_t(result.accessor, output_accessor, xform_accessor, result.interpolator),
                    {}, NOA_FWD(input), NOA_FWD(output), NOA_FWD(xform));
