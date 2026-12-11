@@ -194,3 +194,45 @@ def test_rotational_average_matches_noa(xp, tmp_path, rng, shape, rank, n_shells
     np.testing.assert_allclose(
         to_np(got).reshape(out_shape), expected, rtol=1e-4, atol=1e-5 * abs(expected).max()
     )
+
+
+def test_insert_and_extract_rotation_matches_noa(xp, tmp_path, capsys):
+    """The inputs of noa's "test rotation" case (one untilted slice, 11 output slices turned about z),
+    against the library itself rather than its frozen reference file."""
+    from noa_python.xform import fourier_project as fp
+
+    input_shape, output_shape = (1, 256, 256), (11, 256, 256)
+    angles = np.zeros((11, 3), dtype=np.float32)
+    angles[:, 0] = np.radians(np.arange(11, dtype=np.float32) * 4 - 20)
+    output_rotation = to_np(nx.euler2matrix(angles, axes="zyx", intrinsic=False)).astype(np.float32)
+    slices = np.linspace(-100, 100, 256 * 129).astype(np.float32).reshape(1, 256, 129)
+    (expected,), _ = run_oracle(
+        tmp_path, "xform.insert_and_extract_central_slices_3d", [slices.reshape(1, 1, 256, 129)], [(11, 1, 256, 129)],
+        shape=(1, 1, 256, 256), output_shape=(11, 1, 256, 256),
+        input_rotation=[float(v) for v in np.eye(3).ravel()],
+        output_rotations=[float(v) for v in output_rotation.ravel()],
+        windowed_sinc=0.002, fftfreq_cutoff=0.498,
+    )
+    expected = expected.reshape(11, 256, 129)
+    got = to_np(fp.insert_and_extract_central_slices_3d(
+        "hc2hc", xp.asarray(slices), None, input_shape, output_shape,
+        None, np.eye(3, dtype=np.float32), None, xp.asarray(output_rotation),
+        input_windowed_sinc=(0.002,), fftfreq_cutoff=0.498))
+    difference = np.abs(got - expected)
+    with capsys.disabled():
+        print(f"\n    insert_and_extract rotation vs the library ({xp.__name__}): largest difference "
+              f"{difference.max():.3e}, elements beyond 1e-4: {(difference > 1e-4).sum()} of {difference.size}; "
+              f"library output: largest {np.abs(expected).max():.3f}, non-zero {(expected != 0).mean():.3f}", end="")
+        for index in np.argwhere(difference > 1e-4)[:40]:
+            b, y, x = (int(v) for v in index)
+            # Where the input slice is sampled: the output frequency turned by the slice's rotation
+            # (the input slice is untilted), then negated if its x is negative (the half layout).
+            source = output_rotation[b].astype(np.float64) @ np.array([0.0, y - 128, x])
+            flipped = -source if source[2] < 0 else source
+            print(f"\n      slice {b} ky {y - 128:+d} kx {x} radius {np.hypot(y - 128, x):.2f} "
+                  f"library {expected[b, y, x]:.6f} port {got[b, y, x]:.6f} "
+                  f"source (z, y, x) ({source[0]:+.4f}, {source[1]:+.4f}, {source[2]:+.4f}) "
+                  f"flipped (y, x) ({flipped[1]:+.4f}, {flipped[2]:+.4f})", end="")
+    # The comparison is not of two empty arrays: most elements are inside the cutoff and of order 100.
+    assert np.abs(expected).max() > 50 and (expected != 0).mean() > 0.5
+    assert difference.max() <= 1e-4

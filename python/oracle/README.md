@@ -68,6 +68,7 @@ CTF or filter itself (float32).
 | `signal.cross_correlation_peak` | `shape`, `rank` (2, 3), `registration_radius`, `maximum_lag` (per axis) | `noa::signal::cross_correlation_peak_2d/3d<"fc2fc">`; writes `rank` coordinates then the value |
 | `xform.cartesian2polar`, `xform.polar2cartesian` | `shape`, `polar_shape`, `center`, `interp`, optional `rho_range`, `phi_range` (`[start, stop, endpoint]`) | `noa::xform::cartesian2polar`, `polar2cartesian` |
 | `xform.transform_spectrum` | `shape`, `matrix` (inverse rotation: 4 or 9 values), optional `shift`, `interp`, `fftfreq_cutoff` | `noa::xform::transform_spectrum_2d/3d<"hc2h">` |
+| `xform.insert_and_extract_central_slices_3d` | `shape` (B, 1, H, W) and `output_shape` (Bo, 1, Ho, Wo) of the slices, `input_rotation` (one inverse rotation, 9 values in `(z, y, x)` order), `output_rotations` (Bo forward rotations, 9 values each), `windowed_sinc`, `fftfreq_cutoff` | `noa::xform::insert_and_extract_central_slices_3d<"hc2hc">`, without weights or scaling; input and output are centred half transforms |
 | `xform.spectrum2polar` | `shape`, `polar_shape`, `interp`, optional `rho_range`, `phi_range` | `noa::xform::spectrum2polar<"h2fc">` |
 | `xform.rotational_average` | `shape`, `rank`, `n_shells`, `average`, optional `input_fftfreq`, `output_fftfreq`, `quantity` (`average`, `weights`) | `noa::xform::rotational_average<"h2h">`; the weights buffer is zeroed first (the library also zeroes it since its rotational-average fix) |
 

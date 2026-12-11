@@ -544,6 +544,41 @@ namespace {
         });
     }
 
+    // input: centred half transforms (hc) of the input slices, logical "shape" (B, 1, H, W); the output is the
+    // centred half transforms of the output slices, logical "output_shape" (Bo, 1, Ho, Wo). No weights, no
+    // scaling. "input_rotation" is one inverse rotation and "output_rotations" Bo forward rotations, 9 values
+    // each, row by row in (z, y, x) order. "windowed_sinc" is the first zero of the insertion sinc (cycle/pix).
+    void xform_insert_and_extract_central_slices_3d(const Call& call) {
+        const auto in4 = call.shape("shape");
+        const auto out4 = call.shape("output_shape");
+        const auto in3 = Shape3{in4[0], in4[2], in4[3]};
+        const auto out3 = Shape3{out4[0], out4[2], out4[3]};
+        const auto in_values = call.spec["input_rotation"].as<std::vector<f32>>();
+        const auto out_values = call.spec["output_rotations"].as<std::vector<f32>>();
+        if (in_values.size() != 9 or out_values.size() != static_cast<usize>(9 * out3[0]))
+            throw std::runtime_error("xform.insert_and_extract_central_slices_3d: 9 values per rotation are expected");
+        const auto input_rotation = Mat33<f32>::from_pointer(in_values.data());
+        auto output_rotations = Array<Mat33<f32>, 1>(out3[0]);
+        for (isize i{}; auto& matrix: output_rotations.span_1d())
+            matrix = Mat33<f32>::from_pointer(out_values.data() + 9 * i++);
+        const auto device_rotations = output_rotations.to(call.options);
+        const auto options = nx::InsertAndExtractCentralSlicesOptions{
+            .input_windowed_sinc = {f64_or(call, "windowed_sinc", -1)},
+            .fftfreq_cutoff = f64_or(call, "fftfreq_cutoff", 0.5),
+        };
+        const auto input = call.read<f32>(0, in4.rfft());
+        execute_on(call, input, [&](const auto& x) {
+            auto output = call.out<f32>(out4.rfft());
+            nx::insert_and_extract_central_slices_3d<"hc2hc">(
+                x.reshape(in3.rfft()), {}, in3,
+                output.reshape(out3.rfft()), {}, out3,
+                {}, input_rotation,
+                {}, device_rotations,
+                options);
+            return output;
+        });
+    }
+
     // input: a centred half transform (hc); the output is a half transform (h), as in noa's own tests.
     // "matrix" is the inverse rotation, row by row in (z, y, x) order: 4 values (2-D) or 9 (3-D).
     // "shift", optional, is the real-space shift applied after the rotation.
@@ -661,6 +696,7 @@ namespace {
         if (op == "xform.polar2cartesian") return xform_polar(call, 1);
         if (op == "xform.transform_spectrum") return xform_transform_spectrum(call);
         if (op == "xform.spectrum2polar") return xform_spectrum2polar(call);
+        if (op == "xform.insert_and_extract_central_slices_3d") return xform_insert_and_extract_central_slices_3d(call);
         if (op == "xform.rotational_average") return xform_rotational_average(call);
         throw std::runtime_error("unknown op: " + op);
     }
