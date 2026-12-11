@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Diamond Light Source
 """Fourier transforms and layouts (noa::fft)."""
 from .factory import (  # noqa: F401
+    alias_to_real,
     next_fast_shape,
     next_fast_shape_1d,
     next_fast_shape_2d,

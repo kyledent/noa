@@ -7,6 +7,7 @@ axes named as in noa, ``(B.., D, H, W)``: the last axis is the width. Single pre
 default and is preserved.
 """
 from . import backend, fft, io, signal, xform  # noqa: F401
+from .runtime import Norm, extract_subregions, median, normalize, normalize_per_batch  # noqa: F401
 
 __version__ = "0.0.1.dev0"
 

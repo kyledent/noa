@@ -8,7 +8,9 @@ from __future__ import annotations
 from bisect import bisect_left
 from typing import Sequence
 
-from .frequency import rank_checked
+import numpy as np
+
+from .frequency import rank_checked, rfft_shape
 
 # Even sizes of the form 2^a 3^b 5^c 7^d 11^e 13^f with e + f <= 1, which FFTW handles well.
 _SIZES_EVEN_FFTW = (
@@ -111,3 +113,37 @@ def next_fast_shape_2d(shape, **options):
 
 def next_fast_shape_3d(shape, **options):
     return next_fast_shape(shape, rank=3, **options)
+
+
+def alias_to_real(rfft, shape: Sequence[int]):
+    """The real-valued array that shares the memory of a half transform (noa ``alias_to_real``).
+
+    Parameters
+    ----------
+    rfft:
+        complex64 or complex128 array of the half transform(s), of shape ``rfft_shape(shape)``.
+    shape:
+        The logical (real-space) shape, with the same number of axes as ``rfft``.
+
+    Returns
+    -------
+    A real **view** of ``rfft`` of shape ``shape``: the memory of every row of ``W // 2 + 1``
+    complex numbers read as ``2 * (W // 2 + 1)`` real numbers, of which the first ``W`` are
+    kept. Writing to it writes to ``rfft``, and the reverse: it is the padded real buffer of an
+    in-place transform. The functions of this package do not transform in place, so the view is
+    for code that keeps one buffer for the image and its transform.
+
+    The last axis of ``rfft`` has to be contiguous in memory.
+    """
+    shape = tuple(int(s) for s in shape)
+    if rfft.dtype not in (np.complex64, np.complex128):
+        raise TypeError(f"alias_to_real takes complex64 or complex128, but got {rfft.dtype}")
+    if tuple(rfft.shape) != rfft_shape(shape):
+        raise ValueError(
+            f"given the {shape} logical shape, the rfft should have a shape of {rfft_shape(shape)}, "
+            f"but got {tuple(rfft.shape)}"
+        )
+    if rfft.ndim and rfft.strides[-1] != rfft.dtype.itemsize:
+        raise ValueError("the last axis of the rfft should be contiguous in memory")
+    real = np.float32 if rfft.dtype == np.complex64 else np.float64
+    return rfft.view(real)[..., : shape[-1]]
