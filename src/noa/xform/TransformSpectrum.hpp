@@ -140,6 +140,7 @@ namespace noa::xform::details {
                 iwise<IwiseCompileOptions{
                     .generate_cpu = not IS_GPU,
                     .generate_gpu = IS_GPU,
+                    .cpu_number_of_indices_per_threads = details::OUTPUT_ELEMENTS_PER_CPU_THREAD,
                 }>(output_span.shape(), output.device(),
                    op_t(result.accessor, output_accessor, logical_shape_r,
                         result.interpolator, xform_accessor, postshift_accessor,
