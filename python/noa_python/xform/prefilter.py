@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..backend import array_namespace, real_dtype
+from ..backend import array_namespace, block_elements, for_each_block, real_dtype
 from ..fft.frequency import rank_checked
 
 # sqrt(3) - 2, the pole of the cubic B-spline.
@@ -92,9 +92,28 @@ def _filter_axis(xp, data, axis: int, real) -> None:
         return  # the prefilter of a single sample is the identity (mirrored boundaries)
     if xp is not np:
         return _filter_axis_gpu(xp, data, axis, real)
-    c = xp.moveaxis(data, axis, 0)  # a view: writing to it writes to data
-    size = c.shape[0]
     t = real.type
+    # The lines are independent, so on several threads the array is cut along its longest
+    # other axis and every piece is filtered on its own: the result is the same to the bit.
+    axis = axis % data.ndim
+    others = [other for other in range(data.ndim) if other != axis]
+    if not others:
+        return _filter_lines(xp.moveaxis(data, axis, 0), t)
+    split = max(others, key=lambda other: data.shape[other])
+    length = data.shape[split]
+    step = max(1, block_elements(xp, data.size, data.size) // (data.size // length))
+
+    def filter_piece(start: int) -> None:
+        piece = [slice(None)] * data.ndim
+        piece[split] = slice(start, start + step)
+        _filter_lines(xp.moveaxis(data[tuple(piece)], axis, 0), t)
+
+    for_each_block(xp, filter_piece, range(0, length, step))
+
+
+def _filter_lines(c, t) -> None:
+    """Filter the view ``c`` along its first axis, in place."""
+    size = c.shape[0]
     # The constants are computed in the precision of the data, as noa's constexprs are.
     pole = t(_POLE)
     gain = (t(1) - pole) * (t(1) - t(1) / pole)  # the overall gain, 6

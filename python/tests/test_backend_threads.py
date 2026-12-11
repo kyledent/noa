@@ -12,6 +12,7 @@ from noa_python import xform as nx
 from noa_python.xform import interpolation
 
 transform_module = importlib.import_module("noa_python.xform.transform")
+prefilter_module = importlib.import_module("noa_python.xform.prefilter")
 
 
 @pytest.fixture
@@ -120,3 +121,45 @@ def test_a_transform_of_two_blocks_uses_every_thread(rng, monkeypatch, restore_t
     several = nx.transform_3d(x, np.eye(4, dtype=np.float32), interp="linear")
     assert calls == [1, 7]  # the first block is computed before the pool starts
     np.testing.assert_array_equal(several, one)
+
+
+@pytest.mark.parametrize(
+    ("shape", "rank", "dtype"),
+    [
+        ((257, 190), 2, np.float32),
+        ((3, 70, 61, 48), 3, np.float64),
+        ((1, 1, 5000, 40), 2, np.complex64),
+        ((40000,), 1, np.float32),
+        ((2, 30000), 1, np.float32),
+    ],
+)
+def test_prefilter_is_the_same_on_any_number_of_threads(restore_threads, shape, rank, dtype):
+    rng = np.random.default_rng(11)
+    data = rng.standard_normal(shape)
+    if np.issubdtype(dtype, np.complexfloating):
+        data = data + 1j * rng.standard_normal(shape)
+    data = data.astype(dtype)
+    backend.set_threads(1)
+    serial = nx.cubic_bspline_prefilter(data, rank=rank)
+    for count in (2, 5, 8):
+        backend.set_threads(count)
+        np.testing.assert_array_equal(nx.cubic_bspline_prefilter(data, rank=rank), serial)
+
+
+def test_prefilter_runs_on_several_threads(restore_threads):
+    backend.set_threads(4)
+    seen = set()
+    barrier = threading.Barrier(4, timeout=30)  # four pieces per axis: all must be running at once
+    original = prefilter_module._filter_lines
+
+    def recording(c, t):
+        barrier.wait()
+        seen.add(threading.get_ident())
+        original(c, t)
+
+    prefilter_module._filter_lines = recording
+    try:
+        nx.cubic_bspline_prefilter(np.ones((512, 512), np.float32), rank=2)
+    finally:
+        prefilter_module._filter_lines = original
+    assert len(seen) == 4
