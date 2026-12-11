@@ -128,6 +128,7 @@ def test_a_transform_of_two_blocks_uses_every_thread(rng, monkeypatch, restore_t
     [
         ((257, 190), 2, np.float32),
         ((3, 70, 61, 48), 3, np.float64),
+        ((64, 200, 210), 3, np.float32),
         ((1, 1, 5000, 40), 2, np.complex64),
         ((40000,), 1, np.float32),
         ((2, 30000), 1, np.float32),
@@ -149,7 +150,7 @@ def test_prefilter_is_the_same_on_any_number_of_threads(restore_threads, shape, 
 def test_prefilter_runs_on_several_threads(restore_threads):
     backend.set_threads(4)
     seen = set()
-    barrier = threading.Barrier(4, timeout=30)  # four pieces per axis: all must be running at once
+    barrier = threading.Barrier(4, timeout=30)  # four pieces: all must be running at once
     original = prefilter_module._filter_lines
 
     def recording(c, t):
@@ -159,7 +160,7 @@ def test_prefilter_runs_on_several_threads(restore_threads):
 
     prefilter_module._filter_lines = recording
     try:
-        nx.cubic_bspline_prefilter(np.ones((512, 512), np.float32), rank=2)
+        nx.cubic_bspline_prefilter(np.ones((32768, 8), np.float32), rank=1)
     finally:
         prefilter_module._filter_lines = original
     assert len(seen) == 4

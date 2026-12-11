@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..backend import array_namespace, block_elements, for_each_block, real_dtype
+from ..backend import array_namespace, for_each_block, real_dtype, threads
 from ..fft.frequency import rank_checked
 
 # sqrt(3) - 2, the pole of the cubic B-spline.
@@ -63,6 +63,9 @@ extern "C" __global__ void prefilter_line(
 _GPU_KERNELS: dict = {}
 
 
+_SMALLEST_PIECE = 8192  # lines per piece below which the CPU filter does not use threads
+
+
 def _filter_axis_gpu(xp, data, axis: int, real) -> None:
     """:func:`_filter_axis` of a C-contiguous CuPy array, as one kernel launch."""
     kernel = _GPU_KERNELS.get(real.name)
@@ -101,7 +104,14 @@ def _filter_axis(xp, data, axis: int, real) -> None:
         return _filter_lines(xp.moveaxis(data, axis, 0), t)
     split = max(others, key=lambda other: data.shape[other])
     length = data.shape[split]
-    step = max(1, block_elements(xp, data.size, data.size) // (data.size // length))
+    # Every step of the recursion is one array operation over the lines of a piece. Threads
+    # only gain when that operation is long enough to outweigh its dispatch, so a piece
+    # keeps at least _SMALLEST_PIECE lines; with fewer lines than two such pieces the
+    # filter runs in turn.
+    lines_per_index = data.size // (data.shape[axis] * length)
+    step = max(-(-length // threads()), -(-_SMALLEST_PIECE // lines_per_index))
+    if step >= length:
+        return _filter_lines(xp.moveaxis(data, axis, 0), t)
 
     def filter_piece(start: int) -> None:
         piece = [slice(None)] * data.ndim
