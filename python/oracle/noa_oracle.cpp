@@ -579,7 +579,7 @@ namespace {
     }
 
     // input: a real half transform (h) of logical "shape". rank 2: shape (B, 1, H, W), output (B, 1, n_shells);
-    // rank 3: shape (1, D, H, W), output (1, n_shells). "output": "average" (default) or "weights".
+    // rank 3: shape (1, D, H, W), output (1, n_shells). "quantity": "average" (default) or "weights".
     void xform_rotational_average(const Call& call) {
         const auto shape = call.shape("shape");
         const auto n_shells = call.spec["n_shells"].as<isize>();
@@ -589,7 +589,7 @@ namespace {
             .output_fftfreq = linspace_or(call, "output_fftfreq", fallback.output_fftfreq),
             .average = not call.spec["average"] or call.spec["average"].as<bool>(),
         };
-        const auto want_weights = call.spec["output"] and call.spec["output"].as<std::string>() == "weights";
+        const auto want_weights = call.spec["quantity"] and call.spec["quantity"].as<std::string>() == "weights";
         const auto input = call.read<f32>(0, shape.rfft());
         if (call.rank() == 3) {
             execute_on(call, input, [&](const auto& x) {

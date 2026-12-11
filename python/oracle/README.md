@@ -69,7 +69,7 @@ CTF or filter itself (float32).
 | `xform.cartesian2polar`, `xform.polar2cartesian` | `shape`, `polar_shape`, `center`, `interp`, optional `rho_range`, `phi_range` (`[start, stop, endpoint]`) | `noa::xform::cartesian2polar`, `polar2cartesian` |
 | `xform.transform_spectrum` | `shape`, `matrix` (inverse rotation: 4 or 9 values), optional `shift`, `interp`, `fftfreq_cutoff` | `noa::xform::transform_spectrum_2d/3d<"hc2h">` |
 | `xform.spectrum2polar` | `shape`, `polar_shape`, `interp`, optional `rho_range`, `phi_range` | `noa::xform::spectrum2polar<"h2fc">` |
-| `xform.rotational_average` | `shape`, `rank`, `n_shells`, `average`, optional `input_fftfreq`, `output_fftfreq`, `output` (`average`, `weights`) | `noa::xform::rotational_average<"h2h">`; the weights buffer is zeroed first, which noa does not do when `average` is false |
+| `xform.rotational_average` | `shape`, `rank`, `n_shells`, `average`, optional `input_fftfreq`, `output_fftfreq`, `quantity` (`average`, `weights`) | `noa::xform::rotational_average<"h2h">`; the weights buffer is zeroed first, which noa does not do when `average` is false |
 
 For these operations the timed region includes allocating the output array.
 

@@ -191,7 +191,7 @@ def test_rotational_average_matches_noa(xp, tmp_path, rng, shape, rank, n_shells
     arguments = dict(shape=shape, rank=rank, n_shells=n_shells, average=average, **ranges)
     (expected,), _ = run_oracle(tmp_path, "xform.rotational_average", [power], [out_shape], **arguments)
     (expected_weights,), _ = run_oracle(
-        tmp_path, "xform.rotational_average", [power], [out_shape], output="weights", **arguments
+        tmp_path, "xform.rotational_average", [power], [out_shape], quantity="weights", **arguments
     )
     options = {k: (v[0], v[1], bool(v[2])) for k, v in ranges.items()}
     spectra = xp.asarray(power[:, 0] if rank == 2 else power)
