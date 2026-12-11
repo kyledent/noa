@@ -127,6 +127,8 @@ def run_oracle(tmp_path, op: str, inputs, output_shapes, **arguments):
     """Call one noa function. Returns the outputs as NumPy arrays (one per entry of
     ``output_shapes``) and the text the oracle printed."""
     spec = {"op": op, "device": oracle_device(), **arguments}
+    if os.environ.get("NOA_ORACLE_ALLOCATOR"):
+        spec.setdefault("allocator", os.environ["NOA_ORACLE_ALLOCATOR"])
     spec["inputs"], spec["outputs"] = [], []
     for i, array in enumerate(inputs):
         path = tmp_path / f"in{i}.mrc"

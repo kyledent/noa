@@ -605,7 +605,13 @@ int main(int argc, char* argv[]) {
             call.threads = call.spec["threads"].as<i32>();
         noa::Session::set_gpu_lazy_loading();
         noa::Session::set_thread_limit(call.threads);
-        call.options = ArrayOption(Device(call.device), Allocator::MANAGED);
+        // "managed" (the default) is unified memory, which the host can read in place. "device" is the default
+        // allocator of the device: host memory on a CPU, device memory on a GPU, where files are then read and
+        // written through a host copy (untimed, like all file I/O).
+        const auto allocator = call.spec["allocator"] ? call.spec["allocator"].as<std::string>() : std::string("managed");
+        if (allocator != "managed" and allocator != "device")
+            throw std::runtime_error("unknown allocator: " + allocator);
+        call.options = ArrayOption(Device(call.device), allocator == "device" ? Allocator::DEFAULT : Allocator::MANAGED);
         run(call);
     } catch (const std::exception& e) {
         std::cerr << "noa_oracle: " << e.what() << '\n';
