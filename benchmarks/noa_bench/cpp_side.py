@@ -31,6 +31,15 @@ def _resize_shape(item: Item) -> list[int]:
     return out
 
 
+# Operations that have no form writing into a preallocated output; the oracle refuses "preallocate" for them.
+NO_PREALLOCATED_FORM = {"signal.cross_correlation_peak", "xform.rotational_average", "fft.next_fast_size"}
+
+
+def output_mode(op: str) -> str:
+    mode = os.environ.get("NOA_BENCH_OUTPUT", "allocate")
+    return "allocate" if op in NO_PREALLOCATED_FORM else mode
+
+
 def spec_for(item: Item, device: str, threads: int, input_path: Path, output_path: Path) -> dict:
     if item.op not in SUPPORTED:
         raise NotImplementedError(item.op)
@@ -38,7 +47,10 @@ def spec_for(item: Item, device: str, threads: int, input_path: Path, output_pat
             "inputs": [str(input_path)], "outputs": [str(output_path)],
             "warmup": item.warmup, "repeat": item.repeat, "rank": item.rank,
             # Where the oracle allocates its arrays: "managed" (its default) or "device". Set per run.
-            "allocator": os.environ.get("NOA_BENCH_ALLOCATOR", "managed")}
+            "allocator": os.environ.get("NOA_BENCH_ALLOCATOR", "managed"),
+            # Whether the oracle writes into an array made before the timed calls ("preallocate") or lets the
+            # operation allocate its result ("allocate", the default). Set per run with NOA_BENCH_OUTPUT.
+            "output": output_mode(item.op)}
     a = item.args
     if item.op == "fft.r2c":
         spec |= {"shape": list(item.shape)}
@@ -103,7 +115,7 @@ def _run_one(item: Item, oracle: Path, workdir: Path, device: str, threads: int,
     result = {
         "key": item.key, "case": item.case_id, "op": item.op, "rank": item.rank, "shape": list(item.shape),
         "n_elements": item.n_elements, "side": "cpp", "backend": device, "threads": threads,
-        "allocator": os.environ.get("NOA_BENCH_ALLOCATOR", "managed"),
+        "allocator": os.environ.get("NOA_BENCH_ALLOCATOR", "managed"), "output": output_mode(item.op),
         "warmup": timing["warmup"], "repeat": timing["repeat"],
         "first_call_s": timing["first_call_s"], "times_s": timing["times_s"],
     }
