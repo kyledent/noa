@@ -72,6 +72,8 @@ CTF or filter itself (float32).
 | `runtime.median` | `shape` | `noa::median` of a float32 array; the value is printed, with no output file |
 | `runtime.normalize` | `shape`, `mode` (`min_max`, `mean_std`, `l2`, `mean_l2`), optional `ddof`, optional `axes` (four 0/1 flags, 1 = reduced) | `noa::normalize`, whole array or with `ReduceAxes<4>` |
 | `runtime.extract_subregions` | `shape`, `subregion_shape` (four sizes), `origins` (four integers per subregion), `border`, `cvalue` | `noa::extract_subregions`; the output stacks the subregions along the first axis |
+| `runtime.variance` | `shape`, optional `quantity` (`variance`, `stddev`), optional `ddof`, optional `axes` (four 0/1 flags, 1 = reduced) | `noa::variance` or `noa::stddev`; without `axes` the double-precision value is printed, with no output file; with `axes` the output has size 1 on the reduced axes |
+| `runtime.resize` | `shape`, `border`, `cvalue`, and either `border_left` and `border_right` (four integers each) or `output_shape` | `noa::resize` in real space, with explicit borders or centred |
 | `xform.spectrum2polar` | `shape`, `polar_shape`, `interp`, optional `rho_range`, `phi_range` | `noa::xform::spectrum2polar<"h2fc">` |
 | `xform.rotational_average` | `shape`, `rank`, `n_shells`, `average`, optional `input_fftfreq`, `output_fftfreq`, `quantity` (`average`, `weights`) | `noa::xform::rotational_average<"h2h">`; the weights buffer is zeroed first (the library also zeroes it since its rotational-average fix) |
 

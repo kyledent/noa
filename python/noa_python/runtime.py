@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026, Diamond Light Source
 """Whole-array operations of noa's runtime that NumPy and CuPy do not give with noa's semantics:
-``median``, ``normalize`` and ``extract_subregions`` (noa ``runtime/Reduce.hpp``,
-``runtime/Subregion.hpp``).
+``median``, ``variance``, ``stddev``, ``normalize``, ``extract_subregions`` and ``resize``
+(noa ``runtime/Reduce.hpp``, ``runtime/Subregion.hpp``, ``runtime/Resize.hpp``).
 
 Most of noa's runtime (reductions, element-wise operators, indexing) is what the array library
-already does and is not ported. These three are here because their results depend on choices
+already does and is not ported. These are here because their results depend on choices
 noa makes: the precision the statistics are accumulated in, the formula of the variance, and the
-border of a subregion that leaves the array.
+border of a subregion or of a padded array.
 
 Functions return new arrays; noa writes into an output argument.
 """
@@ -83,6 +83,82 @@ def _host_scalar(value):
     return value.get()[()] if hasattr(value, "get") else np.asarray(value)[()]
 
 
+def _reduced_axes(input, axis):
+    """``axis`` as a sorted tuple of distinct non-negative axes."""
+    axes = tuple(sorted({int(a) % input.ndim for a in ((axis,) if isinstance(axis, int) else axis)}))
+    if not axes:
+        raise ValueError("axis should name at least one axis, or be None for the whole array")
+    return axes
+
+
+def variance(input, *, axis: int | Sequence[int] | None = None, ddof: int = 0, keepdims: bool = False):
+    """The variance of an array, or of each set along some axes (noa ``variance``).
+
+    Parameters
+    ----------
+    input:
+        float16, float32, float64, complex64 or complex128 array. noa also takes integers; they
+        are not ported.
+    axis:
+        The axes that are reduced (noa's ``ReduceAxes``). ``None`` (default): the whole array.
+    ddof:
+        Delta degrees of freedom, 0 (default) or 1.
+    keepdims:
+        With ``axis``, keep the reduced axes with size 1, as noa's output arrays do.
+
+    Returns
+    -------
+    With ``axis=None``, a NumPy float64 scalar, whatever the dtype of the array. With ``axis``,
+    an array of the real dtype of ``input``.
+
+    Notes
+    -----
+    The sums are accumulated in double precision and the variance is
+    ``(sum |x|^2 - |sum x|^2 / n) / (n - ddof)``, not the mean of the squared deviations: with a
+    mean that is large against the deviation it loses digits, and it can come out slightly
+    negative. With ``axis`` the double-precision result is then converted to the precision of the
+    array. noa's ``accurate`` option (Kahan summation) is not ported.
+    """
+    return _variance(input, axis, ddof, keepdims, False)
+
+
+def stddev(input, *, axis: int | Sequence[int] | None = None, ddof: int = 0, keepdims: bool = False):
+    """The standard deviation: the square root of :func:`variance`, taken in double precision
+    before the conversion to the precision of the array (noa ``stddev``)."""
+    return _variance(input, axis, ddof, keepdims, True)
+
+
+def _variance(input, axis, ddof, keepdims, root):
+    xp = array_namespace(input)
+    if input.size == 0:
+        raise ValueError("empty array detected")
+    if input.dtype not in _REAL + _COMPLEX:
+        raise TypeError(f"variance takes floating-point or complex arrays, but got {input.dtype}")
+    if ddof not in (0, 1):
+        raise ValueError(f"ddof should be 0 or 1, but got {ddof}")
+    is_complex = input.dtype.kind == "c"
+    whole = axis is None
+    axes = tuple(range(input.ndim)) if whole else _reduced_axes(input, axis)
+    count = 1
+    for a in axes:
+        count *= int(input.shape[a])
+    values = input.astype(np.complex128 if is_complex else np.float64)
+    total = values.sum(axis=axes, keepdims=keepdims and not whole)
+    if is_complex:
+        total_squared = (values.real * values.real + values.imag * values.imag).sum(
+            axis=axes, keepdims=keepdims and not whole)
+        total = total.real * total.real + total.imag * total.imag
+    else:
+        total_squared = (values * values).sum(axis=axes, keepdims=keepdims and not whole)
+        total = total * total
+    result = (total_squared - total / count) / (count - ddof)
+    if root:
+        result = xp.sqrt(result)
+    if whole:
+        return np.float64(_host_scalar(result))
+    return result.astype(np.float32 if input.dtype == np.complex64 else input.real.dtype)
+
+
 def normalize(input, *, mode: Norm | str = Norm.MEAN_STD, axis: int | Sequence[int] | None = None, ddof: int = 0):
     """Normalize an array (noa ``normalize``).
 
@@ -140,9 +216,7 @@ def normalize(input, *, mode: Norm | str = Norm.MEAN_STD, axis: int | Sequence[i
     if whole:
         axes = tuple(range(input.ndim))
     else:
-        axes = tuple(sorted({int(a) % input.ndim for a in ((axis,) if isinstance(axis, int) else axis)}))
-        if not axes:
-            raise ValueError("axis should name at least one axis, or be None for the whole array")
+        axes = _reduced_axes(input, axis)
     count = 1
     for a in axes:
         count *= int(input.shape[a])
@@ -244,3 +318,96 @@ def extract_subregions(input, origins, subregion_shape: Sequence[int], *, border
         fill = input.dtype.type(border_value) if border is Border.VALUE else input.dtype.type(0)
         output = xp.where(xp.asarray(np.broadcast_to(valid, (count,) + subregion_shape)), output, fill)
     return xp.ascontiguousarray(output)
+
+
+def shape2borders(input_shape: Sequence[int], output_shape: Sequence[int]):
+    """The borders that take ``input_shape`` to ``output_shape`` with the centres, ``size // 2``,
+    aligned (noa ``shape2borders``).
+
+    Returns ``(border_left, border_right)``, two tuples with one integer per axis: the number of
+    elements to add (positive) or to remove (negative) on each side.
+    """
+    input_shape = tuple(int(s) for s in input_shape)
+    output_shape = tuple(int(s) for s in output_shape)
+    if len(input_shape) != len(output_shape):
+        raise ValueError(f"the shapes should have the same number of axes, but got {input_shape} and {output_shape}")
+    left = tuple(o // 2 - i // 2 for i, o in zip(input_shape, output_shape))
+    right = tuple(o - i - lo for i, o, lo in zip(input_shape, output_shape, left))
+    return left, right
+
+
+def resize(input, output_shape: Sequence[int] | None = None, *, border_left: Sequence[int] | None = None,
+           border_right: Sequence[int] | None = None, border: Border | str = Border.ZERO, border_value=0):
+    """Pad and crop the edges of an array (noa ``resize``, real space).
+
+    Give either ``output_shape`` or the two borders.
+
+    Parameters
+    ----------
+    input:
+        ``(...)`` array of N axes, of any dtype.
+    output_shape:
+        The N sizes of the result. The centres, ``size // 2``, of the input and of the result are
+        aligned: the borders are those of :func:`shape2borders`.
+    border_left, border_right:
+        N integers each: the number of elements to add (positive) or to remove (negative) at the
+        start and at the end of each axis. If only one is given the other is zero.
+    border:
+        What the added elements are: ``Border.ZERO`` (default), ``VALUE``, ``CLAMP``,
+        ``PERIODIC``, ``MIRROR`` or ``REFLECT``. ``Border.NOTHING`` is not accepted: in noa it
+        leaves those elements of the output as they were, and there is no output to leave here.
+    border_value:
+        The constant of ``Border.VALUE``.
+
+    Returns
+    -------
+    A new array of shape ``input.shape + border_left + border_right`` and of the dtype of
+    ``input``.
+
+    Notes
+    -----
+    An axis may be cropped on one side and padded on the other. With CLAMP, PERIODIC, MIRROR and
+    REFLECT the added elements continue the whole input array, as in noa, including the part that
+    a crop on the other side removes from the result.
+
+    For the Fourier-space resize (padding or cropping a spectrum), see ``fft.resize``.
+    """
+    xp = array_namespace(input)
+    border = Border.parse(border)
+    if border is Border.NOTHING:
+        raise ValueError("Border.NOTHING is not supported: this function returns a new array")
+    if input.size == 0:
+        raise ValueError("empty array detected")
+    n = input.ndim
+    if output_shape is not None:
+        if border_left is not None or border_right is not None:
+            raise ValueError("give output_shape or the borders, not both")
+        left, right = shape2borders(input.shape, output_shape)
+    else:
+        if border_left is None and border_right is None:
+            raise ValueError("give output_shape or the borders")
+        left = (0,) * n if border_left is None else tuple(int(v) for v in border_left)
+        right = (0,) * n if border_right is None else tuple(int(v) for v in border_right)
+    if len(left) != n or len(right) != n:
+        raise ValueError(f"expected {n} sizes per border or shape, but got {left} and {right}")
+    shape = tuple(int(s) + lo + hi for s, lo, hi in zip(input.shape, left, right))
+    if any(s <= 0 for s in shape):
+        raise ValueError(f"cannot resize [left:{left}, right:{right}] an array of shape {tuple(input.shape)} "
+                         f"into an array of shape {shape}")
+
+    constant = border in (Border.ZERO, Border.VALUE)
+    if constant:
+        fill = input.dtype.type(border_value) if border is Border.VALUE else input.dtype.type(0)
+        output = xp.full(shape, fill, dtype=input.dtype)
+        source = tuple(slice(max(-lo, 0), s - max(-hi, 0)) for s, lo, hi in zip(input.shape, left, right))
+        target = tuple(slice(max(lo, 0), s - max(hi, 0)) for s, lo, hi in zip(shape, left, right))
+        output[target] = input[source]
+        return output
+    output = input
+    for axis in range(n):
+        if left[axis] == 0 and right[axis] == 0:
+            continue
+        # output index -> input index: i - pad_left + crop_left = i - border_left.
+        indices = index_at(border, int(input.shape[axis]), np.arange(shape[axis], dtype=np.int64) - left[axis])
+        output = xp.take(output, xp.asarray(indices), axis=axis)
+    return xp.ascontiguousarray(output) if output is not input else input.copy()

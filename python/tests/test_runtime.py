@@ -209,3 +209,155 @@ def test_alias_to_real_is_a_view_of_the_padded_buffer(xp, rng, shape, dtype):
 def test_norm_names():
     assert [m.name for m in noa.Norm] == ["MIN_MAX", "MEAN_STD", "L2", "MEAN_L2"]
     assert noa.Norm.parse("mean_l2") is noa.Norm.MEAN_L2
+
+
+def reference_variance(x, ddof):
+    """The C++ on one set, element by element: sums in double precision, then the operator."""
+    total = 0j if x.dtype.kind == "c" else 0.0
+    total_squared = 0.0
+    for value in x.ravel().tolist():
+        total += value
+        total_squared += abs(value) ** 2
+    return (total_squared - abs(total) ** 2 / x.size) / (x.size - ddof)
+
+
+@pytest.mark.parametrize("ddof", [0, 1])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.complex128])
+def test_variance_of_the_whole_array_is_a_double(xp, rng, dtype, ddof):
+    x = rng.normal(loc=2.0, size=(3, 6, 7)).astype(dtype)
+    if np.dtype(dtype).kind == "c":
+        x = x + 1j * rng.normal(size=x.shape).astype(x.real.dtype)
+    got = noa.variance(xp.asarray(x), ddof=ddof)
+    assert isinstance(got, np.float64)
+    expected = reference_variance(x, ddof)
+    assert got == pytest.approx(expected, rel=1e-13)
+    assert got == pytest.approx(np.var(x.astype(np.complex128 if x.dtype.kind == "c" else np.float64), ddof=ddof), rel=1e-10)
+    root = noa.stddev(xp.asarray(x), ddof=ddof)
+    assert isinstance(root, np.float64) and root == pytest.approx(math.sqrt(expected), rel=1e-13)
+
+
+@pytest.mark.parametrize("keepdims", [False, True])
+@pytest.mark.parametrize("axis", [0, -1, (1, 2), (0, 2), (0, 1, 2)])
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.float64, np.complex64, np.complex128])
+def test_variance_along_axes_is_in_the_precision_of_the_array(xp, rng, dtype, axis, keepdims):
+    x = rng.normal(loc=1.0, size=(4, 5, 6)).astype(dtype)
+    if np.dtype(dtype).kind == "c":
+        x = x + 1j * rng.normal(size=x.shape).astype(x.real.dtype)
+    axes = tuple(a % 3 for a in ((axis,) if isinstance(axis, int) else axis))
+    kept = [a for a in range(3) if a not in axes]
+    for ddof in (0, 1):
+        got = to_np(noa.variance(xp.asarray(x), axis=axis, ddof=ddof, keepdims=keepdims))
+        root = to_np(noa.stddev(xp.asarray(x), axis=axis, ddof=ddof, keepdims=keepdims))
+        assert got.dtype == x.real.dtype and root.dtype == x.real.dtype
+        expected_shape = tuple(1 if a in axes else x.shape[a] for a in range(3)) if keepdims else tuple(
+            x.shape[a] for a in kept)
+        assert got.shape == expected_shape and root.shape == expected_shape
+        got, root = got.reshape([x.shape[a] for a in kept]), root.reshape([x.shape[a] for a in kept])
+        moved = np.moveaxis(x, kept, range(len(kept)))
+        eps = np.finfo(x.real.dtype).eps
+        for index in np.ndindex(*got.shape):
+            expected = reference_variance(moved[index], ddof)
+            assert got[index] == pytest.approx(expected, rel=2 * eps)
+            assert root[index] == pytest.approx(math.sqrt(expected), rel=2 * eps)
+
+
+def test_variance_refuses(xp):
+    with pytest.raises(ValueError):
+        noa.variance(xp.zeros((0,), dtype=np.float32))
+    with pytest.raises(TypeError):
+        noa.variance(xp.zeros((3,), dtype=np.int32))
+    with pytest.raises(ValueError):
+        noa.variance(xp.zeros((3,), dtype=np.float32), ddof=2)
+    with pytest.raises(ValueError):
+        noa.variance(xp.zeros((3, 2), dtype=np.float32), axis=())
+
+
+def test_shape2borders_keeps_the_centres_aligned():
+    assert noa.shape2borders((4,), (8,)) == ((2,), (2,))
+    assert noa.shape2borders((5,), (8,)) == ((2,), (1,))
+    assert noa.shape2borders((4,), (7,)) == ((1,), (2,))
+    assert noa.shape2borders((8, 7), (4, 4)) == ((-2, -1), (-2, -2))
+    for size_in in range(1, 9):
+        for size_out in range(1, 9):
+            (left,), (right,) = noa.shape2borders((size_in,), (size_out,))
+            assert size_in + left + right == size_out
+            assert size_in // 2 + left == size_out // 2  # the centre element lands on the centre
+    with pytest.raises(ValueError):
+        noa.shape2borders((4, 4), (8,))
+
+
+def reference_resize(x, left, right, border, value):
+    """noa's Resize operator, element by element."""
+    shape = tuple(s + lo + hi for s, lo, hi in zip(x.shape, left, right))
+    out = np.empty(shape, dtype=x.dtype)
+    constant = border in ("zero", "value")
+    for index in np.ndindex(*shape):
+        source = tuple(i - max(lo, 0) + max(-lo, 0) for i, lo in zip(index, left))
+        if constant:
+            inside = all(i >= max(lo, 0) and i < s - max(hi, 0) for i, s, lo, hi in zip(index, shape, left, right))
+            out[index] = x[source] if inside else (value if border == "value" else 0)
+        else:
+            out[index] = x[tuple(int(index_at(border, s, i)) for s, i in zip(x.shape, source))]
+    return out
+
+
+RESIZE_BORDERS = ["zero", "value", "clamp", "periodic", "mirror", "reflect"]
+
+
+@pytest.mark.parametrize("border", RESIZE_BORDERS)
+@pytest.mark.parametrize("left,right", [
+    ((0, 0, 0), (0, 0, 0)), ((2, 3, 1), (1, 0, 4)), ((-1, -2, 0), (0, -1, -3)), ((3, -2, 0), (-1, 4, 2)),
+    ((0, 0, 9), (0, 0, 11)), ((0, 13, 0), (0, 0, 0)),
+])
+@pytest.mark.parametrize("dtype", [np.float32, np.complex64, np.int16])
+def test_resize_is_the_operator_of_the_library(xp, rng, dtype, left, right, border):
+    x = (10 * rng.normal(size=(3, 5, 6))).astype(dtype)
+    if np.dtype(dtype).kind == "c":
+        x = x + 1j * rng.normal(size=x.shape).astype(np.float32)
+    before = x.copy()
+    device = xp.asarray(x)
+    got = noa.resize(device, border_left=left, border_right=right, border=border, border_value=-3)
+    assert got.dtype == x.dtype and got.flags.c_contiguous and got is not device
+    np.testing.assert_array_equal(to_np(device), before)
+    np.testing.assert_array_equal(to_np(got), reference_resize(x, left, right, border, -3))
+
+
+@pytest.mark.parametrize("border,mode", [
+    ("zero", "constant"), ("clamp", "edge"), ("periodic", "wrap"), ("mirror", "symmetric"), ("reflect", "reflect"),
+])
+def test_resize_padding_is_numpy_pad(xp, rng, border, mode):
+    x = rng.normal(size=(7, 9)).astype(np.float32)
+    got = to_np(noa.resize(xp.asarray(x), border_left=(3, 0), border_right=(5, 8), border=border))
+    np.testing.assert_array_equal(got, np.pad(x, ((3, 5), (0, 8)), mode=mode))
+    wide = to_np(noa.resize(xp.asarray(x), border_left=(20, 31), border=border))  # several periods
+    np.testing.assert_array_equal(wide, np.pad(x, ((20, 0), (31, 0)), mode=mode))
+
+
+@pytest.mark.parametrize("border", RESIZE_BORDERS)
+@pytest.mark.parametrize("output_shape", [(2, 12, 13), (2, 4, 5), (2, 12, 4), (2, 7, 8), (5, 8, 9)])
+def test_resize_to_a_shape_keeps_the_centre(xp, rng, output_shape, border):
+    x = rng.normal(size=(2, 8, 9)).astype(np.float32)
+    got = to_np(noa.resize(xp.asarray(x), output_shape, border=border, border_value=2.5))
+    left, right = noa.shape2borders(x.shape, output_shape)
+    assert got.shape == output_shape
+    np.testing.assert_array_equal(got, reference_resize(x, left, right, border, 2.5))
+    if output_shape[0] == 2:
+        assert got[0, output_shape[1] // 2, output_shape[2] // 2] == x[0, 4, 4]
+
+
+def test_resize_one_border_given_and_refusals(xp, rng):
+    x = xp.asarray(rng.normal(size=(4, 6)).astype(np.float32))
+    np.testing.assert_array_equal(to_np(noa.resize(x, border_right=(0, 3))), np.pad(to_np(x), ((0, 0), (0, 3))))
+    np.testing.assert_array_equal(to_np(noa.resize(x, border_left=(-1, 0))), to_np(x)[1:])
+    with pytest.raises(ValueError):
+        noa.resize(x)
+    with pytest.raises(ValueError):
+        noa.resize(x, (4, 6), border_left=(0, 0))
+    with pytest.raises(ValueError):
+        noa.resize(x, border_left=(1,))
+    with pytest.raises(ValueError):
+        noa.resize(x, border_left=(-2, 0), border_right=(-2, 0))  # nothing left
+    with pytest.raises(ValueError):
+        noa.resize(x, (8, 8), border="nothing")
+    with pytest.raises(ValueError):
+        noa.resize(xp.zeros((0, 3), dtype=np.float32), (2, 3))

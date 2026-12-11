@@ -723,6 +723,66 @@ namespace {
         });
     }
 
+    // input: float32, "shape". "quantity": variance (default) or stddev. "ddof": 0 or 1. "axes", optional: four
+    // 0/1 flags, 1 for an axis that is reduced; the output then has size 1 on those axes. Without "axes" the
+    // whole array is reduced and the double-precision result is printed.
+    void runtime_variance(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto quantity = call.spec["quantity"] ? call.spec["quantity"].as<std::string>() : std::string("variance");
+        if (quantity != "variance" and quantity != "stddev")
+            throw std::runtime_error("unknown quantity: " + quantity);
+        const bool is_stddev = quantity == "stddev";
+        auto options = noa::VarianceOptions{};
+        options.ddof = call.spec["ddof"] ? call.spec["ddof"].as<i32>() : 0;
+        const auto input = call.read<f32>(0, shape);
+        if (not call.spec["axes"]) {
+            const f64 result = is_stddev ? noa::stddev(input, options) : noa::variance(input, options);
+            std::cout << std::setprecision(17) << result << '\n';
+            return;
+        }
+        const auto flags = call.spec["axes"].as<std::vector<i32>>();
+        auto reduced = shape;
+        for (usize i{}; i < 4; ++i)
+            if (flags.at(i) != 0)
+                reduced[i] = 1;
+        execute_on(call, input, [&](const auto& x) {
+            auto output = call.out<f32>(reduced);
+            if (is_stddev)
+                noa::stddev(x, output, options);
+            else
+                noa::variance(x, output, options);
+            return output;
+        });
+    }
+
+    // input: float32, "shape". Either "border_left" and "border_right", four integers each in (b, d, h, w)
+    // order, or "output_shape" for the centred form. "border" and "cvalue" as for the transforms.
+    void runtime_resize(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto border = border_of(call.spec["border"] ? call.spec["border"].as<std::string>() : "zero");
+        const auto cvalue = static_cast<f32>(f64_or(call, "cvalue", 0));
+        const auto input = call.read<f32>(0, shape);
+        if (call.spec["output_shape"]) {
+            const auto output_shape = call.shape("output_shape");
+            execute_on(call, input, [&](const auto& x) {
+                auto output = call.out<f32>(output_shape);
+                noa::resize(x, output, border, cvalue);
+                return output;
+            });
+            return;
+        }
+        const auto left = call.spec["border_left"].as<std::vector<isize>>();
+        const auto right = call.spec["border_right"].as<std::vector<isize>>();
+        const auto border_left = Vec<isize, 4>{left.at(0), left.at(1), left.at(2), left.at(3)};
+        const auto border_right = Vec<isize, 4>{right.at(0), right.at(1), right.at(2), right.at(3)};
+        const auto output_shape = Shape4(shape.vec + border_left + border_right);
+        execute_on(call, input, [&](const auto& x) {
+            auto output = call.out<f32>(output_shape);
+            noa::resize(x, output, border_left, border_right, border, cvalue);
+            return output;
+        });
+    }
+
     // Writes one integer per line: the fast size of each requested size.
     void fft_next_fast_size(const Call& call) {
         for (const auto size: call.spec["sizes"].as<std::vector<isize>>())
@@ -742,6 +802,8 @@ namespace {
         if (op == "runtime.median") return runtime_median(call);
         if (op == "runtime.normalize") return runtime_normalize(call);
         if (op == "runtime.extract_subregions") return runtime_extract_subregions(call);
+        if (op == "runtime.variance") return runtime_variance(call);
+        if (op == "runtime.resize") return runtime_resize(call);
         if (op == "signal.ctf_isotropic") return signal_ctf_isotropic(call);
         if (op == "signal.ctf_anisotropic") return signal_ctf_anisotropic(call);
         if (op == "signal.lowpass") return signal_pass(call, 0);
