@@ -10,6 +10,9 @@ import noa_python as noa
 
 pytestmark = [pytest.mark.oracle, requires_oracle]
 
+# noa reduces one axis, or every axis but the first: it refuses other sets of axes, such as (b, h) of
+# (b, d, h, w). The port takes any set; only the sets noa accepts are compared here.
+
 
 @pytest.mark.parametrize("shape", [(1, 1, 1, 9), (1, 1, 1, 10), (2, 3, 5, 7), (1, 4, 6, 8)])
 def test_median_matches_noa(xp, tmp_path, rng, shape):
@@ -19,7 +22,7 @@ def test_median_matches_noa(xp, tmp_path, rng, shape):
 
 
 @pytest.mark.parametrize("ddof", [0, 1])
-@pytest.mark.parametrize("axes", [None, (0, 0, 0, 1), (0, 1, 1, 1), (1, 0, 1, 0)])
+@pytest.mark.parametrize("axes", [None, (0, 0, 0, 1), (0, 1, 1, 1), (1, 0, 0, 0)])
 @pytest.mark.parametrize("mode", ["min_max", "mean_std", "l2", "mean_l2"])
 def test_normalize_matches_noa(xp, tmp_path, rng, mode, axes, ddof):
     if ddof and mode != "mean_std":
@@ -54,7 +57,7 @@ def test_extract_subregions_matches_noa(xp, tmp_path, rng, shape, sub, border):
 
 @pytest.mark.parametrize("ddof", [0, 1])
 @pytest.mark.parametrize("quantity", ["variance", "stddev"])
-@pytest.mark.parametrize("axes", [None, (0, 1, 1, 1), (0, 0, 0, 1), (1, 0, 1, 0)])
+@pytest.mark.parametrize("axes", [None, (0, 1, 1, 1), (0, 0, 0, 1), (1, 0, 0, 0)])
 def test_variance_matches_noa(xp, tmp_path, rng, axes, quantity, ddof):
     shape = (5, 3, 20, 22)
     x = rng.normal(loc=3.0, scale=2.0, size=shape).astype(np.float32)
