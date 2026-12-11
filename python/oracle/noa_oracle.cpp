@@ -594,7 +594,7 @@ namespace {
         if (call.rank() == 3) {
             execute_on(call, input, [&](const auto& x) {
                 auto output = noa::empty<f32, 2>({shape[0], n_shells}, call.options);
-                // noa zeroes the weights only when it averages: without that they keep what the buffer held.
+                // The buffer is zeroed here although the library now zeroes the weights it is given itself.
                 auto weights = noa::zeros<f32, 2>({shape[0], n_shells}, call.options);
                 nx::rotational_average<"h2h">(x, shape, output, weights, options);
                 return want_weights ? weights : output;
