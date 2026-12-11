@@ -23,7 +23,7 @@
 // Each variant: 3 warm-up calls, 20 timed calls, each followed by a synchronisation; one JSON line with all times.
 // c2r variants overwrite their input on some paths; the values are irrelevant to the timing and are not checked.
 
-#include <fftw3.h>
+#include <fftw3/fftw3.h>
 
 #include <algorithm>
 #include <chrono>
