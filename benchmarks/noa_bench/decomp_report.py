@@ -24,6 +24,10 @@ def _ratio(a: float | None, b: float | None) -> str:
     return "—" if a is None or b is None else f"{a / b:.2f}×"
 
 
+def _label(shape, rank) -> str:
+    return ("" if shape[0] == 1 else f"{shape[0]}× ") + "×".join(str(x) for x in shape[4 - rank:])
+
+
 def build(path: str, out: str) -> None:
     rows = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
     shapes = []
@@ -66,7 +70,7 @@ def build(path: str, out: str) -> None:
                 meas = get(shape, op, "fftw_measure", cfg_threads)
                 plan = get(shape, "r2c", "plan_est", cfg_threads) if op == "r2c" else None
                 lines.append(
-                    f"| {'×'.join(str(x) for x in shape[4 - rank:])} | {op} | {_ms(alloc)} | {_ms(pre)} | "
+                    f"| {_label(shape, rank)} | {op} | {_ms(alloc)} | {_ms(pre)} | "
                     f"{_ms(capped)} (t={capped_t}) | {_ms(est)} | {_ms(meas)} | {_ms(plan)} | "
                     f"{_ratio(alloc, pre)} | {_ratio(pre, capped)} | {_ratio(capped, est)} | {_ratio(est, meas)} |")
         lines.append("")
@@ -77,7 +81,7 @@ def build(path: str, out: str) -> None:
         for op in ("r2c", "c2r"):
             v = {name: get(shape, op, name, 0, "gpu") for name in GPU_ORDER}
             lines.append(
-                f"| {'×'.join(str(x) for x in shape[4 - rank:])} | {op} | {_ms(v['noa_alloc_managed'])} | "
+                f"| {_label(shape, rank)} | {op} | {_ms(v['noa_alloc_managed'])} | "
                 f"{_ms(v['noa_prealloc_managed'])} | {_ms(v['noa_alloc_device'])} | {_ms(v['noa_prealloc_device'])} | "
                 f"{_ratio(v['noa_alloc_managed'], v['noa_prealloc_managed'])} | "
                 f"{_ratio(v['noa_alloc_device'], v['noa_prealloc_device'])} |")
