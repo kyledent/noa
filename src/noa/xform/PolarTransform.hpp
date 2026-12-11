@@ -227,6 +227,9 @@ namespace noa::xform::details {
                 iwise<IwiseCompileOptions{
                     .generate_cpu = not IS_GPU,
                     .generate_gpu = IS_GPU,
+                    // Twice the transforms' count: a polar sample is cheaper, and with 16,384 a 256^2 image
+                    // (32,768 polar samples) ran slower on two threads (0.38 ms) than on one (0.27 ms).
+                    .cpu_number_of_indices_per_threads = 2 * details::OUTPUT_ELEMENTS_PER_CPU_THREAD,
                 }>(output_span.shape(), output.device(), op, {}, NOA_FWD(input), NOA_FWD(output));
             }
         };
