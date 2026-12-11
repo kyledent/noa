@@ -1,6 +1,7 @@
 #include <noa/fft/Remap.hpp>
 #include <noa/IO.hpp>
 #include <noa/base/Zip.hpp>
+#include <noa/runtime/Random.hpp>
 #include <noa/runtime/Reduce.hpp>
 #include <noa/signal/CTF.hpp>
 #include <noa/xform/Draw.hpp>
@@ -147,6 +148,33 @@ TEST_CASE("xform::rotational_average") {
             weight_cropped.subregion(Ellipsis{}, Slice{1, -1}),
             weight_range.subregion(Ellipsis{}, Slice{1, -1}),
             1e-3));
+    }
+}
+
+TEST_CASE("xform::rotational_average, given weights are reset without averaging") {
+    auto devices = std::vector<Device>{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    const auto shape = Shape<isize, 3>{2, 64, 64};
+    const auto output_shape = Shape<isize, 2>{2, 33};
+    for (auto device: devices) {
+        INFO(device);
+        const auto options = ArrayOption(device, Allocator::MANAGED);
+        const auto input = noa::random(noa::Uniform{-1.f, 1.f}, shape.rfft(), options);
+
+        // Reference: weights from zeroed buffers.
+        const auto output_ref = noa::zeros<f32>(output_shape, options);
+        const auto weight_ref = noa::zeros<f32>(output_shape, options);
+        nx::rotational_average<"H2H">(input, shape, output_ref, weight_ref, {.average = false});
+
+        // Buffers holding stale values must give the same result, weights included.
+        const auto output = noa::fill(output_shape, 1e20f, options);
+        const auto weight = noa::fill(output_shape, 1e20f, options);
+        nx::rotational_average<"H2H">(input, shape, output, weight, {.average = false});
+
+        REQUIRE(test::allclose_abs(output_ref, output, 1e-6));
+        REQUIRE(test::allclose_abs(weight_ref, weight, 1e-6));
     }
 }
 
