@@ -663,6 +663,66 @@ namespace {
         }
     }
 
+    // -- runtime: median, normalize, extract_subregions --------------------------------------------------------
+
+    // Writes the median of the input (float32, "shape") on one line, with all its digits.
+    void runtime_median(const Call& call) {
+        const auto input = call.read<f32>(0, call.shape("shape"));
+        std::cout << std::setprecision(9) << noa::median(input) << '\n';
+    }
+
+    // "mode": min_max, mean_std, l2 or mean_l2. "ddof": 0 or 1. "axes", optional: four 0/1 flags, one per axis
+    // of the 4-d shape, 1 for an axis that is reduced; without it the whole array is one set.
+    void runtime_normalize(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto name = call.spec["mode"].as<std::string>();
+        auto options = noa::NormalizeOptions{};
+        if (name == "min_max") options.mode = noa::Norm::MIN_MAX;
+        else if (name == "mean_std") options.mode = noa::Norm::MEAN_STD;
+        else if (name == "l2") options.mode = noa::Norm::L2;
+        else if (name == "mean_l2") options.mode = noa::Norm::MEAN_L2;
+        else throw std::runtime_error("unknown mode: " + name);
+        options.ddof = call.spec["ddof"] ? call.spec["ddof"].as<i32>() : 0;
+        const auto input = call.read<f32>(0, shape);
+        execute_on(call, input, [&](const auto& x) {
+            auto output = call.out<f32>(shape);
+            if (call.spec["axes"]) {
+                const auto flags = call.spec["axes"].as<std::vector<i32>>();
+                auto axes = noa::ReduceAxes<4>::none();
+                for (usize i{}; i < 4; ++i)
+                    axes[i] = flags.at(i) != 0;
+                noa::normalize(x, output, axes, options);
+            } else {
+                noa::normalize(x, output, options);
+            }
+            return output;
+        });
+    }
+
+    // input: float32, "shape". "origins": four integers per subregion, in (b, d, h, w) order. "subregion_shape":
+    // four sizes. "border" and "cvalue" as for the transforms. The output is (n, 1, h, w) for subregions of
+    // (1, 1, h, w), or (n, d, h, w) for subregions of (1, d, h, w).
+    void runtime_extract_subregions(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto sub = call.shape("subregion_shape");
+        const auto values = call.spec["origins"].as<std::vector<isize>>();
+        const auto count = static_cast<isize>(values.size() / 4);
+        auto origins = Array<Vec<isize, 4>, 1>(count);
+        for (isize i{}; auto& origin: origins.span_1d()) {
+            origin = Vec<isize, 4>{values[4 * i], values[4 * i + 1], values[4 * i + 2], values[4 * i + 3]};
+            ++i;
+        }
+        const auto border = border_of(call.spec["border"] ? call.spec["border"].as<std::string>() : "zero");
+        const auto cvalue = static_cast<f32>(f64_or(call, "cvalue", 0));
+        const auto device_origins = origins.to(call.options);
+        const auto input = call.read<f32>(0, shape);
+        execute_on(call, input, [&](const auto& x) {
+            auto subregions = noa::empty<f32>(Shape<isize, 5>{count, sub[0], sub[1], sub[2], sub[3]}, call.options);
+            noa::extract_subregions(x, subregions, device_origins, border, cvalue);
+            return std::move(subregions).reshape(Shape4{count * sub[0], sub[1], sub[2], sub[3]});
+        });
+    }
+
     // Writes one integer per line: the fast size of each requested size.
     void fft_next_fast_size(const Call& call) {
         for (const auto size: call.spec["sizes"].as<std::vector<isize>>())
@@ -679,6 +739,9 @@ namespace {
         if (op == "fft.c2r") return fft_c2r(call);
         if (op == "fft.c2c") return fft_c2c(call);
         if (op == "fft.next_fast_size") return fft_next_fast_size(call);
+        if (op == "runtime.median") return runtime_median(call);
+        if (op == "runtime.normalize") return runtime_normalize(call);
+        if (op == "runtime.extract_subregions") return runtime_extract_subregions(call);
         if (op == "signal.ctf_isotropic") return signal_ctf_isotropic(call);
         if (op == "signal.ctf_anisotropic") return signal_ctf_anisotropic(call);
         if (op == "signal.lowpass") return signal_pass(call, 0);

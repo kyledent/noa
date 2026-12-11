@@ -69,6 +69,9 @@ CTF or filter itself (float32).
 | `xform.cartesian2polar`, `xform.polar2cartesian` | `shape`, `polar_shape`, `center`, `interp`, optional `rho_range`, `phi_range` (`[start, stop, endpoint]`) | `noa::xform::cartesian2polar`, `polar2cartesian` |
 | `xform.transform_spectrum` | `shape`, `matrix` (inverse rotation: 4 or 9 values), optional `shift`, `interp`, `fftfreq_cutoff` | `noa::xform::transform_spectrum_2d/3d<"hc2h">` |
 | `xform.insert_and_extract_central_slices_3d` | `shape` (B, 1, H, W) and `output_shape` (Bo, 1, Ho, Wo) of the slices, `input_rotation` (one inverse rotation, 9 values in `(z, y, x)` order), `output_rotations` (Bo forward rotations, 9 values each), `windowed_sinc`, `fftfreq_cutoff` | `noa::xform::insert_and_extract_central_slices_3d<"hc2hc">`, without weights or scaling; input and output are centred half transforms |
+| `runtime.median` | `shape` | `noa::median` of a float32 array; the value is printed, with no output file |
+| `runtime.normalize` | `shape`, `mode` (`min_max`, `mean_std`, `l2`, `mean_l2`), optional `ddof`, optional `axes` (four 0/1 flags, 1 = reduced) | `noa::normalize`, whole array or with `ReduceAxes<4>` |
+| `runtime.extract_subregions` | `shape`, `subregion_shape` (four sizes), `origins` (four integers per subregion), `border`, `cvalue` | `noa::extract_subregions`; the output stacks the subregions along the first axis |
 | `xform.spectrum2polar` | `shape`, `polar_shape`, `interp`, optional `rho_range`, `phi_range` | `noa::xform::spectrum2polar<"h2fc">` |
 | `xform.rotational_average` | `shape`, `rank`, `n_shells`, `average`, optional `input_fftfreq`, `output_fftfreq`, `quantity` (`average`, `weights`) | `noa::xform::rotational_average<"h2h">`; the weights buffer is zeroed first (the library also zeroes it since its rotational-average fix) |
 
