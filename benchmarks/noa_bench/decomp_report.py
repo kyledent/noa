@@ -58,9 +58,9 @@ def build(path: str, out: str) -> None:
              "noa's heuristic picks (shown as t=…), the others with the configuration's count.", ""]
     for cfg_threads in (1, n_threads):
         lines += [f"## CPU, {cfg_threads} thread{'s' if cfg_threads > 1 else ''}", "",
-                  "| shape | op | noa alloc | noa prealloc | FFTW est, noa's threads | FFTW est, all threads | "
+                  "| shape | op | noa alloc | noa prealloc | noa prealloc, no norm | FFTW est, noa's threads | FFTW est, all threads | "
                   "FFTW measure | plan (est) | alloc cost | noa vs FFTW est | thread cap | est vs measure |",
-                  "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for shape, rank in shapes:
             for op in ("r2c", "c2r"):
                 alloc = get(shape, op, "noa_alloc", cfg_threads)
@@ -69,8 +69,9 @@ def build(path: str, out: str) -> None:
                 est = get(shape, op, "fftw_est", cfg_threads) if cfg_threads > 1 else capped
                 meas = get(shape, op, "fftw_measure", cfg_threads)
                 plan = get(shape, "r2c", "plan_est", cfg_threads) if op == "r2c" else None
+                nonorm = get(shape, op, "noa_prealloc_nonorm", cfg_threads)
                 lines.append(
-                    f"| {_label(shape, rank)} | {op} | {_ms(alloc)} | {_ms(pre)} | "
+                    f"| {_label(shape, rank)} | {op} | {_ms(alloc)} | {_ms(pre)} | {_ms(nonorm)} | "
                     f"{_ms(capped)} (t={capped_t}) | {_ms(est)} | {_ms(meas)} | {_ms(plan)} | "
                     f"{_ratio(alloc, pre)} | {_ratio(pre, capped)} | {_ratio(capped, est)} | {_ratio(est, meas)} |")
         lines.append("")

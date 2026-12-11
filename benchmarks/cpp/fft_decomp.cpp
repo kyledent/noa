@@ -12,6 +12,7 @@
 //   CPU (1 thread and threads_n):
 //     noa_alloc        nf::r2c(x) / nf::c2r(x, shape): output allocated per call (the oracle's path)
 //     noa_prealloc     nf::r2c(x, out): output allocated once
+//     noa_prealloc_nonorm  the same with Norm::NONE (r2c only): isolates noa's separate normalisation pass
 //     fftw_est_capped  FFTW, FFTW_ESTIMATE, planned once, noa's thread count (its rule since f3ef9250; before that
 //                      commit, IMOD's heuristic capped at 8 -- results older than it used that)
 //     fftw_est         FFTW, FFTW_ESTIMATE, planned once, threads_n threads
@@ -125,6 +126,9 @@ namespace {
              time_it([&] { auto o = nf::r2c(x, opt); o.eval(); }));
         emit("noa_prealloc", "r2c", "cpu", threads, shape, rank,
              time_it([&] { nf::r2c(x, spectrum, opt); spectrum.eval(); }));
+        const nf::FFTOptions opt_nonorm{.rank = static_cast<usize>(rank), .norm = nf::Norm::NONE};
+        emit("noa_prealloc_nonorm", "r2c", "cpu", threads, shape, rank,
+             time_it([&] { nf::r2c(x, spectrum, opt_nonorm); spectrum.eval(); }));
         emit("noa_alloc", "c2r", "cpu", threads, shape, rank,
              time_it([&] { auto o = nf::c2r(spectrum, shape, opt); o.eval(); }));
         emit("noa_prealloc", "c2r", "cpu", threads, shape, rank,
