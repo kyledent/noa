@@ -520,17 +520,17 @@ namespace noa::xform::details {
         if constexpr (HAS_WEIGHT)
             weight_view = weight.view();
 
+        // Given weights are zeroed like the output, whether or not they are used to average.
         auto weight_buffer = Array<weight_value_t, B + 1>{};
-        if (options.average) {
-            if (weight_view.is_empty()) {
-                weight_buffer = zeros<weight_value_t>(output_view.shape(), {
-                    .device = output.device(),
-                    .allocator = Allocator::DEFAULT_ASYNC,
-                });
-                weight_view = weight_buffer.view();
-            } else if (not options.add_to_output) {
+        if (not weight_view.is_empty()) {
+            if (not options.add_to_output)
                 ewise({}, weight_view, Zero{});
-            }
+        } else if (options.average) {
+            weight_buffer = zeros<weight_value_t>(output_view.shape(), {
+                .device = output.device(),
+                .allocator = Allocator::DEFAULT_ASYNC,
+            });
+            weight_view = weight_buffer.view();
         }
 
         // Allow reduction of output batch axes by broadcasting them.
@@ -610,17 +610,17 @@ namespace noa::xform::details {
         if constexpr (HAS_WEIGHT)
             weight_view = weight.view();
 
+        // Given weights are zeroed like the output, whether or not they are used to average.
         auto weight_buffer = Array<weight_value_t, B + 1>{};
-        if (options.average) {
-            if (weight_view.is_empty()) {
-                weight_buffer = zeros<weight_value_t>(output_view.shape(), {
-                    .device = output.device(),
-                    .allocator = Allocator::DEFAULT_ASYNC,
-                });
-                weight_view = weight_buffer.view();
-            } else if (not options.add_to_output) {
+        if (not weight_view.is_empty()) {
+            if (not options.add_to_output)
                 ewise({}, weight_view, Zero{});
-            }
+        } else if (options.average) {
+            weight_buffer = zeros<weight_value_t>(output_view.shape(), {
+                .device = output.device(),
+                .allocator = Allocator::DEFAULT_ASYNC,
+            });
+            weight_view = weight_buffer.view();
         }
 
         // Allow reduction of output batch axes by broadcasting them.
