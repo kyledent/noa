@@ -21,7 +21,10 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -46,6 +49,25 @@ namespace {
         ArrayOption options;
         std::string device{"cpu"};
         i32 threads{1};
+        // "output": "preallocate" allocates the output once, before the timed calls, and every call writes into
+        // it through the function's out-parameter form. The default allocates a new output in every call.
+        bool preallocate{false};
+        mutable bool used_preallocated{false};
+        mutable std::tuple<std::optional<Array<f32, 4>>, std::optional<Array<c32, 4>>> preallocated;
+
+        // The array a timed call writes its result into.
+        template<typename T>
+        [[nodiscard]] auto out(const Shape4& shape) const -> Array<T, 4> {
+            if (not preallocate)
+                return noa::empty<T>(shape, options);
+            used_preallocated = true;
+            auto& cached = std::get<std::optional<Array<T, 4>>>(preallocated);
+            if (not cached)
+                cached = noa::empty<T>(shape, options);
+            else if (cached->shape() != shape)
+                throw std::runtime_error("a preallocated output cannot serve two shapes");
+            return *cached;
+        }
 
         [[nodiscard]] auto shape(const char* key) const -> Shape4 {
             const auto v = spec[key].as<std::vector<isize>>();
@@ -140,7 +162,13 @@ namespace {
         const auto layout = nf::Layout::from_string(call.spec["layout"].as<std::string>());
         const auto shape = call.shape("shape");
         const auto input = call.read<T>(0, layout.is_fx2xx() ? shape : shape.rfft());
-        execute_on(call, input, [&](const auto& x) { return nf::remap(layout, x, shape, {.rank = call.rank()}); });
+        execute_on(call, input, [&](const auto& x) -> Array<T, 4> {
+            if (not call.preallocate)
+                return nf::remap(layout, x, shape, {.rank = call.rank()});
+            auto output = call.out<T>(layout.is_xx2fx() ? shape : shape.rfft());
+            nf::remap(layout, x, output, shape, {.rank = call.rank()});
+            return output;
+        });
     }
 
     template<typename T>
@@ -157,6 +185,18 @@ namespace {
             throw std::runtime_error("fft.resize: the layout should be h, hc, f or fc");
         // The layout is a template argument in noa.
         execute_on(call, input, [&](const auto& x) -> Array<T, 4> {
+            if (call.preallocate) {
+                auto output = call.out<T>(layout.is_fx2xx() ? output_shape : output_shape.rfft());
+                if (layout == nf::Layout::H2H)
+                    nf::resize<"h2h">(x, input_shape, output, output_shape, options);
+                else if (layout == nf::Layout::HC2HC)
+                    nf::resize<"hc2hc">(x, input_shape, output, output_shape, options);
+                else if (layout == nf::Layout::F2F)
+                    nf::resize<"f2f">(x, input_shape, output, output_shape, options);
+                else
+                    nf::resize<"fc2fc">(x, input_shape, output, output_shape, options);
+                return output;
+            }
             if (layout == nf::Layout::H2H)
                 return nf::resize<"h2h">(x, input_shape, output_shape, options);
             if (layout == nf::Layout::HC2HC)
@@ -169,7 +209,13 @@ namespace {
 
     void fft_r2c(const Call& call) {
         const auto input = call.read<f32>(0, call.shape("shape"));
-        execute_on(call, input, [&](const auto& x) { return nf::r2c(x, {.rank = call.rank(), .norm = call.norm()}); });
+        execute_on(call, input, [&](const auto& x) {
+            if (not call.preallocate)
+                return nf::r2c(x, {.rank = call.rank(), .norm = call.norm()});
+            auto output = call.out<c32>(x.shape().rfft());
+            nf::r2c(x, output, {.rank = call.rank(), .norm = call.norm()});
+            return output;
+        });
     }
 
     void fft_c2r(const Call& call) {
@@ -179,7 +225,13 @@ namespace {
         execute(
             call,
             [&] { return input.copy(); },
-            [&](const auto& x) { return nf::c2r(x, shape, {.rank = call.rank(), .norm = call.norm()}); }
+            [&](const auto& x) {
+                if (not call.preallocate)
+                    return nf::c2r(x, shape, {.rank = call.rank(), .norm = call.norm()});
+                auto output = call.out<f32>(shape);
+                nf::c2r(x, output, {.rank = call.rank(), .norm = call.norm()});
+                return output;
+            }
         );
     }
 
@@ -187,7 +239,11 @@ namespace {
         const auto input = call.read<c32>(0, call.shape("shape"));
         const auto sign = call.spec["sign"].as<i32>() < 0 ? nf::Sign::FORWARD : nf::Sign::BACKWARD;
         execute_on(call, input, [&](const auto& x) {
-            return nf::c2c(x, sign, {.rank = call.rank(), .norm = call.norm()});
+            if (not call.preallocate)
+                return nf::c2c(x, sign, {.rank = call.rank(), .norm = call.norm()});
+            auto output = call.out<c32>(x.shape());
+            nf::c2c(x, output, sign, {.rank = call.rank(), .norm = call.norm()});
+            return output;
         });
     }
 
@@ -222,13 +278,13 @@ namespace {
         if (call.spec["inputs"] and call.spec["inputs"].size() > 0) {
             const auto input = call.read<c32>(0, shape.rfft());
             execute_on(call, input, [&](const auto& x) {
-                auto output = noa::empty<c32>(shape.rfft(), call.options);
+                auto output = call.out<c32>(shape.rfft());
                 fill(x, output);
                 return output;
             });
         } else {
             execute_generate(call, [&] {
-                auto output = noa::empty<f32>(shape.rfft(), call.options);
+                auto output = call.out<f32>(shape.rfft());
                 fill(noa::Empty{}, output);
                 return output;
             });
@@ -271,13 +327,13 @@ namespace {
         if (call.spec["inputs"] and call.spec["inputs"].size() > 0) {
             const auto input = call.read<c32>(0, shape.rfft());
             execute_on(call, input, [&](const auto& x) {
-                auto output = noa::empty<c32>(shape.rfft(), call.options);
+                auto output = call.out<c32>(shape.rfft());
                 filter(x, output);
                 return output;
             });
         } else {
             execute_generate(call, [&] {
-                auto output = noa::empty<f32>(shape.rfft(), call.options);
+                auto output = call.out<f32>(shape.rfft());
                 filter(Array<f32, 4>{}, output); // an empty input of the output's type: "no input", as `{}` in noa's tests
                 return output;
             });
@@ -290,7 +346,7 @@ namespace {
         const auto cutoff = f64_or(call, "fftfreq_cutoff", 1);
         const auto input = call.read<c32>(0, shape.rfft());
         execute_on(call, input, [&](const auto& x) {
-            auto output = noa::empty<c32>(shape.rfft(), call.options);
+            auto output = call.out<c32>(shape.rfft());
             if (shift.size() == 2)
                 ns::phase_shift_2d<"h2h">(x, output, shape, Vec<f32, 2>{shift[0], shift[1]}, cutoff);
             else if (shift.size() == 3)
@@ -305,7 +361,7 @@ namespace {
         const auto shape = call.shape("shape");
         const auto input = call.read<c32>(0, shape.rfft());
         execute_on(call, input, [&](const auto& x) {
-            auto output = noa::empty<c32>(shape.rfft(), call.options);
+            auto output = call.out<c32>(shape.rfft());
             ns::standardize_ifft<"h2h">(x, output, shape, {.rank = call.rank(), .norm = call.norm()});
             return output;
         });
@@ -314,7 +370,7 @@ namespace {
     void xform_cubic_bspline_prefilter(const Call& call) {
         const auto input = call.read<f32>(0, call.shape("shape"));
         execute_on(call, input, [&](const auto& x) {
-            auto output = noa::empty<f32>(x.shape(), call.options);
+            auto output = call.out<f32>(x.shape());
             nx::cubic_bspline_prefilter(x, output, {.rank = call.rank()});
             return output;
         });
@@ -354,7 +410,7 @@ namespace {
         };
         const auto input = call.read<f32>(0, shape);
         execute_on(call, input, [&](const auto& x) {
-            auto output = noa::empty<f32>(shape, call.options);
+            auto output = call.out<f32>(shape);
             if (values.size() == 6)
                 nx::transform_2d(x, output, Mat<f32, 2, 3>::from_pointer(values.data()), options);
             else if (values.size() == 12)
@@ -389,7 +445,7 @@ namespace {
         const auto filter = call.read<f32>(1, fs4);
         const auto rank = call.rank();
         execute_on(call, input, [&](const auto& x) {
-            auto output = noa::empty<f32>(shape, call.options);
+            auto output = call.out<f32>(shape);
             if (rank == 1)
                 ns::convolve_1d(x, output, filter.reshape(Shape<isize, 1>{fs4[3]}), options);
             else if (rank == 2)
@@ -416,7 +472,7 @@ namespace {
         const auto rhs = call.read<c32>(1, shape.rfft());
         const auto buffer = noa::empty<c32>(shape.rfft(), call.options); // so that the inputs are left intact
         execute_on(call, lhs, [&](const auto& x) {
-            auto output = noa::empty<f32>(shape, call.options);
+            auto output = call.out<f32>(shape);
             ns::cross_correlation_map<"h2fc">(x, rhs, output, options, buffer);
             return output;
         });
@@ -460,7 +516,7 @@ namespace {
         };
         const auto input = call.read<f32>(0, direction == 0 ? shape : polar_shape);
         execute_on(call, input, [&](const auto& x) {
-            auto output = noa::empty<f32>(direction == 0 ? polar_shape : shape, call.options);
+            auto output = call.out<f32>(direction == 0 ? polar_shape : shape);
             if (direction == 0)
                 nx::cartesian2polar(x, output, Vec<f64, 2>{center.at(0), center.at(1)}, options);
             else
@@ -482,7 +538,7 @@ namespace {
         };
         const auto input = call.read<c32>(0, shape.rfft());
         execute_on(call, input, [&](const auto& x) {
-            auto output = noa::empty<c32>(shape.rfft(), call.options);
+            auto output = call.out<c32>(shape.rfft());
             if (values.size() == 4) {
                 const auto matrix = Mat<f32, 2, 2>::from_pointer(values.data());
                 if (shift.empty())
@@ -516,7 +572,7 @@ namespace {
         };
         const auto input = call.read<f32>(0, shape.rfft());
         execute_on(call, input, [&](const auto& x) {
-            auto output = noa::empty<f32>(polar_shape, call.options);
+            auto output = call.out<f32>(polar_shape);
             nx::spectrum2polar<"h2fc">(x, shape, output, options);
             return output;
         });
@@ -612,7 +668,13 @@ int main(int argc, char* argv[]) {
         if (allocator != "managed" and allocator != "device")
             throw std::runtime_error("unknown allocator: " + allocator);
         call.options = ArrayOption(Device(call.device), allocator == "device" ? Allocator::DEFAULT : Allocator::MANAGED);
+        const auto output = call.spec["output"] ? call.spec["output"].as<std::string>() : std::string("allocate");
+        if (output != "allocate" and output != "preallocate")
+            throw std::runtime_error("unknown output: " + output);
+        call.preallocate = output == "preallocate";
         run(call);
+        if (call.preallocate and not call.used_preallocated)
+            throw std::runtime_error("this operation has no form that writes into a preallocated output");
     } catch (const std::exception& e) {
         std::cerr << "noa_oracle: " << e.what() << '\n';
         return 1;

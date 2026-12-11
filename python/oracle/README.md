@@ -30,7 +30,10 @@ noa_oracle spec.json
 
 `spec.json` holds `op`, `device` (`"cpu"` by default), `allocator` (`"managed"` by default: unified
 memory; `"device"`: the default allocator of the device, i.e. device memory on a GPU; the tests
-ask for it with `NOA_ORACLE_ALLOCATOR=device`), `threads` (1 by default), `inputs` and
+ask for it with `NOA_ORACLE_ALLOCATOR=device`), `output` (`"allocate"` by default: every call
+allocates its output; `"preallocate"`: the output is allocated once and every call writes into it
+through the function's out-parameter form, refused for the operations that have none; the tests
+ask for it with `NOA_ORACLE_OUTPUT=preallocate`), `threads` (1 by default), `inputs` and
 `outputs` (lists of MRC paths) and the arguments of the operation. Arrays are 4-D `BDHW`, float32
 (MRC mode 2) or complex64 (mode 4); `dtype` is `"f32"` (default) or `"c32"`. Every shape is a
 list of four integers. An MRC header cannot always carry a 4-D shape, so the spec states the

@@ -129,6 +129,8 @@ def run_oracle(tmp_path, op: str, inputs, output_shapes, **arguments):
     spec = {"op": op, "device": oracle_device(), **arguments}
     if os.environ.get("NOA_ORACLE_ALLOCATOR"):
         spec.setdefault("allocator", os.environ["NOA_ORACLE_ALLOCATOR"])
+    if os.environ.get("NOA_ORACLE_OUTPUT"):
+        spec.setdefault("output", os.environ["NOA_ORACLE_OUTPUT"])
     spec["inputs"], spec["outputs"] = [], []
     for i, array in enumerate(inputs):
         path = tmp_path / f"in{i}.mrc"
