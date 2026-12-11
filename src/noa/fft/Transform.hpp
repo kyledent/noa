@@ -167,7 +167,10 @@ namespace noa::fft::details {
         const auto scale = norm == Norm::ORTHO ? sqrt(count) : count;
         if ((sign == Sign::FORWARD and (norm == Norm::FORWARD or norm == Norm::ORTHO)) or
             (sign == Sign::BACKWARD and (norm == Norm::BACKWARD or norm == Norm::ORTHO))) {
-            ewise({}, NOA_FWD(array), Scale{1 / scale});
+            // A memory-bound pass: with the default (2^20 elements per CPU thread) it ran on one thread up to 128^3
+            // and on two for a batch of 16 512^2, longer than the transform it follows. 2^16 measured better overall
+            // than 2^17 (128^3 r2c 0.69 vs 0.96 ms on 12 threads), at a 0.04 ms cost for 64^3 (two threads).
+            ewise<EwiseCompileOptions{.cpu_number_of_indices_per_threads = 65'536}>({}, NOA_FWD(array), Scale{1 / scale});
         }
     }
 }

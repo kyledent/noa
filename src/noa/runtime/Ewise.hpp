@@ -207,7 +207,7 @@ namespace noa::details {
                 if (device.is_cpu()) {
                     auto& cpu_stream = stream.cpu();
                     auto n_threads = cpu_stream.thread_limit();
-                    using config = noa::cpu::EwiseConfig<ZIP_INPUT, ZIP_OUTPUT>;
+                    using config = noa::cpu::EwiseConfig<ZIP_INPUT, ZIP_OUTPUT, OPTIONS.cpu_number_of_indices_per_threads>;
 
                     if (cpu_stream.is_sync()) {
                         noa::cpu::ewise<config>(

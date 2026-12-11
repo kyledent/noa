@@ -250,19 +250,24 @@ namespace {
 
         // Gets the number of threads given a shape, batches and rank. From IMOD/libfft/fftw_wrap.c.
         // FFTW3 seems to works best with few threads. If too many threads, the plan creation is unreasonably slow.
+        // Number of threads FFTW plans with, before the caller's limit. Set from a sweep of FFTW_ESTIMATE single-precision
+        // r2c/c2r transforms planned and executed per call (as here), 1 to 16 threads: below ~2^17 elements per
+        // thread in 2d (2^16 in 3d), more threads cost more than they save (256^2 and 32^3 are fastest on one
+        // thread), while large transforms keep gaining up to 16 threads (4096^2, 256^3). Sizes that are not
+        // products of small primes stay at 8 or fewer: a 1021^2 transform took 4.7 ms with 8 threads, 190 ms with 12.
         static i32 suggest_n_threads_(i32 batch, const Shape<i32, 3>& shape, i32 rank) noexcept {
-            f64 geom_size;
             if (rank == 1) {
                 const auto n_elements = static_cast<f64>(shape[2] * batch);
-                geom_size = (std::sqrt(n_elements) + static_cast<f64>(batch)) / 2.;
-            } else {
-                const auto n_elements = static_cast<f64>(shape.n_elements());
-                geom_size = std::pow(n_elements, 1. / static_cast<f64>(rank));
+                const f64 geom_size = (std::sqrt(n_elements) + static_cast<f64>(batch)) / 2.;
+                const auto n_threads = static_cast<i32>((std::log(geom_size) / std::log(2.) - 5.95) * 2.);
+                const bool is_fast_shape = noa::fft::cpu::fast_shape(shape) == shape;
+                return std::clamp(n_threads, 1, is_fast_shape ? 8 : 4);
             }
-
-            const auto n_threads = static_cast<i32>((std::log(geom_size) / std::log(2.) - 5.95) * 2.);
+            const f64 elements_per_thread = rank == 3 ? 65'536. : 131'072.;
+            const f64 n_elements = static_cast<f64>(shape.n_elements()) * static_cast<f64>(batch);
+            const auto n_threads = static_cast<i32>(std::min(n_elements / elements_per_thread, 1024.));
             const bool is_fast_shape = noa::fft::cpu::fast_shape(shape) == shape;
-            return std::clamp(n_threads, 1, is_fast_shape ? 8 : 4);
+            return is_fast_shape ? std::max(n_threads, 1) : std::clamp(n_threads, 1, 8);
         }
 
         // All subsequent plans will use this number of threads.
