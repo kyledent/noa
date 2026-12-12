@@ -56,6 +56,75 @@ def _parse_shifts(shifts):
     return np.atleast_1d(host), None, np.float64
 
 
+_GPU_SOURCE = r"""
+// One thread per element of the spectra, in the input layout. sizes: the logical sizes of the
+// transformed axes, right-aligned (1 for a missing axis); physical: the stored sizes, likewise.
+// scaled: 2 pi times the shifts, `rank` values per batch (or one set for all, single_shift).
+extern "C" __global__ void phase_shift(
+    const REAL* input, REAL* output, const COORD* scaled, long long total, int rank, int single_shift,
+    int is_rfft, int centered, COORD cutoff_sqd,
+    long long size0, long long size1, long long size2, long long physical0, long long physical1, long long physical2)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long sizes[3] = {size0, size1, size2};
+    const long long physical[3] = {physical0, physical1, physical2};
+    const long long elements = physical0 * physical1 * physical2;
+    const long long p = e % elements;
+    const long long index[3] = {p / (physical1 * physical2), (p / physical2) % physical1, p % physical2};
+    const COORD* shift = scaled + (single_shift ? 0 : (e / elements) * rank);
+
+    COORD phase = (COORD)0, fftfreq_sqd = (COORD)0;
+    for (int i = 0; i < rank; ++i) {
+        const int j = 3 - rank + i;
+        const long long n = sizes[j];
+        long long k = index[j];
+        if (!(is_rfft && j == 2))
+            k = centered ? k - n / 2 : (k < (n + 1) / 2 ? k : k - n);
+        const COORD f = (COORD)k * ((COORD)1 / (COORD)n);
+        const COORD term = f * shift[i];
+        phase = i == 0 ? term : phase + term;
+        fftfreq_sqd = i == 0 ? f * f : fftfreq_sqd + f * f;
+    }
+    const REAL angle = (REAL)(-phase);  // cast to the precision of the spectrum before the sine and cosine
+    const bool shifted = fftfreq_sqd <= cutoff_sqd;
+    const REAL factor_re = shifted ? REAL_COS(angle) : (REAL)1;
+    const REAL factor_im = shifted ? REAL_SIN(angle) : (REAL)0;
+    const REAL re = input[2 * e], im = input[2 * e + 1];
+    output[2 * e] = re * factor_re - im * factor_im;
+    output[2 * e + 1] = re * factor_im + im * factor_re;
+}
+"""
+_GPU_KERNELS: dict = {}
+
+
+def _phase_shift_gpu(xp, x, scaled, single_shift: bool, rank: int, ranked_shape, is_rfft: bool, centered: bool,
+                     cutoff_sqd, rdtype, ct):
+    """The general case as one kernel launch: ``x`` times the phase factors, in the input layout."""
+    key = (np.dtype(rdtype).name, np.dtype(ct).name)
+    kernel = _GPU_KERNELS.get(key)
+    if kernel is None:
+        single = np.dtype(rdtype) == np.float32
+        c = {"float32": "float", "float64": "double"}
+        source = (_GPU_SOURCE.replace("REAL_COS", "cosf" if single else "cos")
+                  .replace("REAL_SIN", "sinf" if single else "sin")
+                  .replace("REAL", c[key[0]]).replace("COORD", c[key[1]]))
+        kernel = _GPU_KERNELS[key] = xp.RawKernel(source, "phase_shift", options=("--fmad=false",))
+    data = xp.ascontiguousarray(x)
+    output = xp.empty(data.shape, dtype=data.dtype)
+    sizes = (1,) * (3 - rank) + tuple(ranked_shape)
+    physical = (1,) * (3 - rank) + tuple(int(n) for n in data.shape[data.ndim - rank:])
+    total = int(data.size)
+    threads = 256
+    kernel(((total + threads - 1) // threads,), (threads,),
+           (data, output, xp.ascontiguousarray(scaled, dtype=ct).reshape(-1), np.int64(total), np.int32(rank),
+            np.int32(single_shift), np.int32(is_rfft), np.int32(centered), np.dtype(ct).type(cutoff_sqd),
+            np.int64(sizes[0]), np.int64(sizes[1]), np.int64(sizes[2]),
+            np.int64(physical[0]), np.int64(physical[1]), np.int64(physical[2])))
+    return output
+
+
 def phase_shift(
     layout: Layout | str,
     x,
@@ -192,6 +261,16 @@ def phase_shift(
 
     # The general case. Everything up to the phase is computed in the precision of the shifts.
     two_pi = ct(2) * ct(np.pi)
+    if x is not None and xp is not np:  # one kernel launch: the same operations in the same order
+        if vector is not None:
+            scaled = xp.asarray(np.array([two_pi * v for v in vector], dtype=ct))
+        else:
+            scaled = array * two_pi
+        cutoff = ct(fftfreq_cutoff)
+        out = _phase_shift_gpu(xp, x, scaled, vector is not None, rank, ranked_shape, is_rfft,
+                               layout.is_xc2xx, cutoff * cutoff, rdtype, ct)
+        # The kernel wrote a new array in the input layout: nothing to copy when that is the output's.
+        return out if layout.is_xc2xx == layout.is_xx2xc else finish(out)
     fftfreq_sqd = phase = None
     for i, (k, n) in enumerate(zip(frequency, ranked_shape)):
         f = k.astype(ct) * (ct(1) / ct(n))
