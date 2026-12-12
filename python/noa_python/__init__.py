@@ -6,7 +6,7 @@ Functions take NumPy or CuPy arrays and return the same kind. Arrays are C-order
 axes named as in noa, ``(B.., D, H, W)``: the last axis is the width. Single precision is the
 default and is preserved.
 """
-from . import backend, fft, io, signal, xform  # noqa: F401
+from . import backend, cuda, fft, io, signal, xform  # noqa: F401
 from .runtime import (  # noqa: F401
     Norm,
     extract_subregions,
