@@ -13,12 +13,37 @@ import numpy as np
 
 from ._interpolate_gpu import _INTERP_CODES, real_space_source, specialise
 
+_ARRAY_READERS = r"""
+// The 2-D or 3-D array that starts at data[base * components], read at c with zeros out of bounds.
+__device__ inline void read_at(
+    const REAL* data, unsigned long long, long long base, long long, const COORD* c, int n, int components,
+    int interp, const long long* sizes, REAL* result)
+{
+    sample_at(data, base, c, n, components, interp, 0, sizes, (REAL)0, (REAL)0, result);
+}
+"""
+
+_TEXTURE_READERS = r"""
+// The layer of a hardware texture (border ZERO) read at c.
+__device__ inline void read_at(
+    const REAL*, unsigned long long texture, long long, long long layer, const COORD* c, int, int,
+    int interp, const long long*, REAL* result)
+{
+    const COORD norm[3] = {(COORD)1, (COORD)1, (COORD)1};
+    const Value value = sample_texture((cudaTextureObject_t)texture, c, norm, (int)layer, interp == 3, 0);
+    result[0] = value.re;
+    result[1] = value.im;
+}
+"""
+
 _SOURCE = r"""
+#if KERNEL_RANK == 2
 // Sum over the images of one batch of each image interpolated at rows @ (z, y, x, 1).
 // matrices: (Bm, N, 2, 4), the y and x rows. The first image starts the sum.
 __device__ inline void backproject_at(
-    const REAL* images, long long image_base, const COORD* matrices, long long n_images,
-    const COORD* point, int components, int interp, const long long* image_sizes, REAL* value)
+    const REAL* images, unsigned long long texture, long long first_image, const COORD* matrices,
+    long long n_images, const COORD* point, int components, int interp, const long long* image_sizes,
+    REAL* value)
 {
     const long long image_elements = image_sizes[1] * image_sizes[2];
     for (long long i = 0; i < n_images; ++i) {
@@ -31,15 +56,15 @@ __device__ inline void backproject_at(
             c[r] = acc + m[r * 4 + 3];
         }
         REAL sampled[2];
-        sample_at(images, image_base + i * image_elements, c, 2, components, interp, 0, image_sizes,
-                  (REAL)0, (REAL)0, sampled);
+        read_at(images, texture, (first_image + i) * image_elements, first_image + i, c, 2, components, interp,
+                image_sizes, sampled);
         for (int part = 0; part < components; ++part)
             value[part] = i == 0 ? sampled[part] : value[part] + sampled[part];
     }
 }
 
 extern "C" __global__ void backward_project(
-    const REAL* images, const COORD* matrices, const REAL* existing, REAL* output,
+    const REAL* images, unsigned long long texture, const COORD* matrices, const REAL* existing, REAL* output,
     const long long* image_batch, const long long* matrix_batch,
     long long total, long long n_images, int components, int interp, int add,
     long long image_height, long long image_width, long long depth, long long height, long long width)
@@ -53,12 +78,13 @@ extern "C" __global__ void backward_project(
     const COORD point[3] = {(COORD)(p / (height * width)), (COORD)((p / width) % height), (COORD)(p % width)};
     const long long image_sizes[3] = {1, image_height, image_width};
     REAL value[2];
-    backproject_at(images, image_batch[b] * n_images * image_height * image_width,
-                   matrices + matrix_batch[b] * n_images * 8, n_images, point, components, interp,
-                   image_sizes, value);
+    backproject_at(images, texture, image_batch[b] * n_images, matrices + matrix_batch[b] * n_images * 8,
+                   n_images, point, components, interp, image_sizes, value);
     for (int part = 0; part < components; ++part)
         output[e * components + part] = add ? existing[e * components + part] + value[part] : value[part];
 }
+
+#endif
 
 // The volume coordinate of step k of the ray through the pixel (y, x) of an image.
 // ray: axis[3], centre of the selected plane, index of that plane (as a COORD), then the 3x4 matrix.
@@ -75,8 +101,9 @@ __device__ inline void ray_point(const COORD* ray, COORD y, COORD x, COORD step,
         c[r] = (plane[r] + axis[r] * step) + axis[r] * distance;
 }
 
+#if KERNEL_RANK == 3
 extern "C" __global__ void forward_project(
-    const REAL* volume, const COORD* rays, const REAL* existing, REAL* output, const long long* volume_batch,
+    const REAL* volume, unsigned long long texture, const COORD* rays, const REAL* existing, REAL* output, const long long* volume_batch,
     long long total, int components, int interp, long long window, long long radius, long long block,
     long long depth, long long height, long long width, long long image_height, long long image_width)
 {
@@ -105,7 +132,7 @@ extern "C" __global__ void forward_project(
             }
             REAL sampled[2] = {(REAL)0, (REAL)0};
             if (!outside)
-                sample_at(volume, base, c, 3, components, interp, 0, sizes, (REAL)0, (REAL)0, sampled);
+                read_at(volume, texture, base, 0, c, 3, components, interp, sizes, sampled);
             for (int part = 0; part < components; ++part)
                 partial[part] = k == k0 ? sampled[part] : partial[part] + sampled[part];
         }
@@ -116,8 +143,11 @@ extern "C" __global__ void forward_project(
         output[e * components + part] = existing[e * components + part] + image[part];
 }
 
+#endif
+
+#if KERNEL_RANK == 2
 extern "C" __global__ void backward_and_forward_project(
-    const REAL* images, const COORD* matrices, const COORD* rays, const REAL* existing, REAL* output,
+    const REAL* images, unsigned long long texture, const COORD* matrices, const COORD* rays, const REAL* existing, REAL* output,
     const long long* image_batch, const long long* matrix_batch,
     long long total, long long n_images, int components, int interp,
     long long window, long long radius, long long block,
@@ -146,7 +176,7 @@ extern "C" __global__ void backward_and_forward_project(
                 keep = keep && !(c[j] < -one || c[j] > sizes[j]);
             REAL value[2] = {(REAL)0, (REAL)0};
             if (keep) {
-                backproject_at(images, image_batch[b] * n_images * input_height * input_width,
+                backproject_at(images, texture, image_batch[b] * n_images,
                                matrices + matrix_batch[b] * n_images * 8, n_images, c, components, interp,
                                image_sizes, value);
                 for (int j = 0; j < 3; ++j) {  // the edges of the virtual volume, weighted linearly
@@ -165,23 +195,47 @@ extern "C" __global__ void backward_and_forward_project(
     for (int part = 0; part < components; ++part)
         output[e * components + part] = existing[e * components + part] + image[part];
 }
+#endif
 """
 
 _MODULES: dict = {}
 _THREADS = 256
+_RANKS = {"backward_project": 2, "forward_project": 3, "backward_and_forward_project": 2}
+#: The interpolation code a hardware texture stands for (the kernels read the window size from it).
+_TEXTURE_CODES = {"NEAREST_FAST": 0, "LINEAR_FAST": 1, "CUBIC_BSPLINE_FAST": 3}
 
 
-def _kernel(xp, name: str, real: np.dtype, coord: np.dtype):
-    key = (np.dtype(real).name, np.dtype(coord).name)
+def _kernel(xp, name: str, real: np.dtype, coord: np.dtype, texture_components: int = 0):
+    """The kernel for arrays, or (``texture_components`` 1 or 2) for a hardware texture."""
+    rank = _RANKS[name]
+    key = (rank, np.dtype(real).name, np.dtype(coord).name, texture_components)
     module = _MODULES.get(key)
     if module is None:
-        module = xp.RawModule(code=specialise(real_space_source() + _SOURCE, real, coord), options=("--fmad=false",))
+        if texture_components:
+            from .texture import texture_source
+
+            readers = texture_source(rank, texture_components, coord) + specialise(_TEXTURE_READERS, real, coord)
+        else:
+            readers = specialise(real_space_source() + _ARRAY_READERS, real, coord)
+        code = readers + specialise(_SOURCE, real, coord).replace("KERNEL_RANK", str(rank))
+        module = xp.RawModule(code=code, options=("--fmad=false",))
         _MODULES[key] = module
     return module.get_function(name)
 
 
+def _source_of(xp, data, placeholder):
+    """(array, texture object, interpolation code or None, texture components) of an array or a texture."""
+    if getattr(data, "_is_texture", False):
+        return placeholder, data._object, _TEXTURE_CODES[data.interp.name], 2 if data.dtype.kind == "c" else 1
+    return xp.ascontiguousarray(data), np.uint64(0), None, 0
+
+
 def _launch(kernel, total: int, arguments) -> None:
     kernel(((total + _THREADS - 1) // _THREADS,), (_THREADS,), arguments)
+
+
+def _real(dtype) -> np.dtype:
+    return np.dtype(np.float32 if np.dtype(dtype) in (np.float32, np.complex64) else np.float64)
 
 
 def _components(dtype) -> int:
@@ -223,13 +277,15 @@ def backward_project_gpu(xp, images, rows, image_batch, matrix_batch, volume_sha
     output = xp.empty(out_batch + tuple(volume_shape), dtype=images.dtype)
     total = int(output.size)
     add = existing is not None
+    data, texture, code, texture_components = _source_of(xp, images, output)
+    interp_code = _INTERP_CODES[interp.name] if code is None else code
     _launch(
-        _kernel(xp, "backward_project", np.dtype(images.real.dtype), rows.dtype), total,
-        (xp.ascontiguousarray(images), xp.ascontiguousarray(rows),
+        _kernel(xp, "backward_project", _real(images.dtype), rows.dtype, texture_components), total,
+        (data, texture, xp.ascontiguousarray(rows),
          xp.ascontiguousarray(existing) if add else output, output,
          _flat_index(xp, image_batch), _flat_index(xp, matrix_batch),
          np.int64(total), np.int64(images.shape[-3]), np.int32(_components(images.dtype)),
-         np.int32(_INTERP_CODES[interp.name]), np.int32(add),
+         np.int32(interp_code), np.int32(add),
          np.int64(images.shape[-2]), np.int64(images.shape[-1]),
          np.int64(volume_shape[0]), np.int64(volume_shape[1]), np.int64(volume_shape[2])),
     )
@@ -241,11 +297,13 @@ def forward_project_gpu(xp, volume, rays, volume_batch, image_shape, interp, win
     ``lead``: the index of the volume of every image; ``existing`` ``(lead.., Ho, Wo)``."""
     output = xp.empty_like(existing)
     total = int(output.size)
+    data, texture, code, texture_components = _source_of(xp, volume, output)
+    interp_code = _INTERP_CODES[interp.name] if code is None else code
     _launch(
-        _kernel(xp, "forward_project", np.dtype(volume.real.dtype), rays.dtype), total,
-        (xp.ascontiguousarray(volume), xp.asarray(np.ascontiguousarray(rays)), xp.ascontiguousarray(existing),
+        _kernel(xp, "forward_project", _real(volume.dtype), rays.dtype, texture_components), total,
+        (data, texture, xp.asarray(np.ascontiguousarray(rays)), xp.ascontiguousarray(existing),
          output, _flat_index(xp, volume_batch),
-         np.int64(total), np.int32(_components(volume.dtype)), np.int32(_INTERP_CODES[interp.name]),
+         np.int64(total), np.int32(_components(volume.dtype)), np.int32(interp_code),
          np.int64(window), np.int64(radius), np.int64(block),
          np.int64(volume.shape[-3]), np.int64(volume.shape[-2]), np.int64(volume.shape[-1]),
          np.int64(image_shape[0]), np.int64(image_shape[1])),
@@ -258,13 +316,15 @@ def backward_and_forward_project_gpu(xp, images, rows, rays, image_batch, matrix
     """The fused projection: arguments as in the two functions above, per output image."""
     output = xp.empty_like(existing)
     total = int(output.size)
+    data, texture, code, texture_components = _source_of(xp, images, output)
+    interp_code = _INTERP_CODES[interp.name] if code is None else code
     _launch(
-        _kernel(xp, "backward_and_forward_project", np.dtype(images.real.dtype), rays.dtype), total,
-        (xp.ascontiguousarray(images), xp.asarray(np.ascontiguousarray(rows)),
+        _kernel(xp, "backward_and_forward_project", _real(images.dtype), rays.dtype, texture_components), total,
+        (data, texture, xp.asarray(np.ascontiguousarray(rows)),
          xp.asarray(np.ascontiguousarray(rays)), xp.ascontiguousarray(existing), output,
          _flat_index(xp, image_batch), _flat_index(xp, matrix_batch),
          np.int64(total), np.int64(images.shape[-3]), np.int32(_components(images.dtype)),
-         np.int32(_INTERP_CODES[interp.name]), np.int64(window), np.int64(radius), np.int64(block),
+         np.int32(interp_code), np.int64(window), np.int64(radius), np.int64(block),
          np.int64(volume_shape[0]), np.int64(volume_shape[1]), np.int64(volume_shape[2]),
          np.int64(images.shape[-2]), np.int64(images.shape[-1]),
          np.int64(image_shape[0]), np.int64(image_shape[1])),

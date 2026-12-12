@@ -171,7 +171,12 @@ def interpolate_spectrum(
     """Interpolate (r)FFTs at the given frequencies; see :func:`_interpolate_spectrum` for the parameters.
 
     Large requests are evaluated in blocks of points, with the same result element for element.
+    ``input`` may be a :class:`~noa_python.xform.Texture` with ``Border.ZERO``: ``interp`` is then
+    ignored in favour of the texture's, as in noa.
     """
+    if getattr(input, "_is_texture", False):  # the method is the texture's
+        return input.interpolate_spectrum(layout, frequency, shape, per_batch=per_batch,
+                                          always_flip_per_index=always_flip_per_index, bounds=bounds)
     xp = array_namespace(input, frequency)
     return _in_blocks(
         xp,

@@ -36,8 +36,11 @@ What differs from the C++ (see also the README of the package):
   Weights are computed and returned when ``return_weight=True`` or when an array of weights to
   add to is given.
 - The output has the dtype of the input (no "complex in, real out" power-spectrum form).
-- Inputs are arrays: single values and textures are not ported. Rotations are matrices:
-  quaternions are not ported.
+- Inputs are arrays or textures (:class:`~noa_python.xform.Texture`, ``Border.ZERO``; its method
+  is used). The volume of the extraction may be a texture that the GPU hardware reads; the slices
+  of the insertions may be a texture only when the hardware does not read it, and the
+  rasterisation takes arrays. Single values are not ported. Rotations are matrices: quaternions
+  are not ported.
 - Batch axes of size 1 of the inputs are broadcast to those of the output, and the matrices are
   broadcast to ``(B.., N)``; anything else is refused (noa does not check and reads out of bounds).
 - An Ewald-sphere radius with exactly one zero component raises ``NotImplementedError`` (in noa
@@ -75,6 +78,23 @@ class WindowedSinc(NamedTuple):
 # -- arguments ----------------------------------------------------------------------------------
 def _is_array(a) -> bool:
     return hasattr(a, "dtype") and hasattr(a, "shape")
+
+
+def _unwrap(name: str, data, interp, *, hardware: bool):
+    """``(data, interp)`` of an array or a texture. A texture brings its own method and must have
+    ``Border.ZERO``; its array is returned unless the hardware reads it, which only the functions
+    that say so (``hardware=True``) accept."""
+    if not getattr(data, "_is_texture", False):
+        return data, Interp.parse(interp)
+    data.require_zero_border()
+    if not data.is_hardware:
+        return data.array, data.interp
+    if not hardware:
+        raise NotImplementedError(
+            f"{name}: a texture read by the hardware is not supported here; pass the array, or a texture "
+            "with a method that is not a _FAST one"
+        )
+    return data, data.interp
 
 
 def _half_layout(layout) -> Layout:
@@ -396,6 +416,8 @@ def rasterize_central_slices_3d(
     slice_shape, volume_shape = _shapes(slice_shape, volume_shape, "slice_shape and volume_shape")
     if len(slice_shape) != 3:
         raise ValueError(f"rasterisation takes (N, H, W) slices and one (D, H, W) volume, but got {slice_shape}")
+    if getattr(slice, "_is_texture", False):
+        raise TypeError("rasterisation reads the slices element by element: pass the array, not a texture")
     _check_spectrum("slice", slice, slice_shape)
     xp = array_namespace(slice)
     _check_weight("slice_weight", slice_weight, slice, "slice", xp)
@@ -629,7 +651,7 @@ def insert_central_slices_3d(
     slice weights the volume weights are the sums of the windowed sincs.
     """
     layout = _half_layout(layout)
-    interp = Interp.parse(interp)
+    slice, interp = _unwrap("slice", slice, interp, hardware=False)
     slice_shape, volume_shape = _shapes(slice_shape, volume_shape, "slice_shape and volume_shape")
     _check_spectrum("slice", slice, slice_shape)
     xp = array_namespace(slice)
@@ -775,7 +797,7 @@ def extract_central_slices_3d(
     ``(slice, slice_weight)``.
     """
     layout = _half_layout(layout)
-    interp = Interp.parse(interp)
+    volume, interp = _unwrap("volume", volume, interp, hardware=True)
     volume_shape, slice_shape = _shapes(volume_shape, slice_shape, "volume_shape and slice_shape")
     _check_spectrum("volume", volume, volume_shape)
     xp = array_namespace(volume)
@@ -812,7 +834,8 @@ def extract_central_slices_3d(
     block = max(1, _BLOCK_ELEMENTS // (height * width))
     for index in np.ndindex(*batch):
         source = _source_index(index, volume_batch)
-        volume_b = volume[source]
+        # A hardware texture is 3-D and holds one volume: its batch axes all have size 1.
+        volume_b = volume.with_batch(()) if getattr(volume, "_is_texture", False) else volume[source]
         weight_b = None if volume_weight is None or weight_out is None else volume_weight[source]
         for n0 in range(0, count, block):
             n1 = min(count, n0 + block)
@@ -935,7 +958,7 @@ def insert_and_extract_central_slices_3d(
     The output slices, of the dtype of ``input_slice``; with weights, ``(output_slice, output_weight)``.
     """
     layout = _half_layout(layout)
-    interp = Interp.parse(interp)
+    input_slice, interp = _unwrap("input_slice", input_slice, interp, hardware=False)
     input_shape, output_shape = _shapes(input_slice_shape, output_slice_shape,
                                         "input_slice_shape and output_slice_shape")
     _check_spectrum("input_slice", input_slice, input_shape)

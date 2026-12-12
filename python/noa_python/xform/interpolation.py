@@ -415,8 +415,11 @@ def interpolate(input, coordinates, interp=Interp.LINEAR, border=Border.ZERO, cv
     """Interpolate 1-D, 2-D or 3-D data at the given coordinates (noa ``interpolate``).
 
     Large requests are evaluated in blocks of points (see ``_BLOCK_ELEMENTS``); the parameters and the
-    result are those of :func:`_interpolate`.
+    result are those of :func:`_interpolate`. ``input`` may be a :class:`~noa_python.xform.Texture`:
+    ``interp``, ``border`` and ``cvalue`` are then ignored in favour of the texture's, as in noa.
     """
+    if getattr(input, "_is_texture", False):  # the method, border and constant are the texture's
+        return input.interpolate(coordinates, per_batch=per_batch)
     xp = array_namespace(input, coordinates)
     return _in_blocks(
         xp, lambda c: _interpolate(input, c, interp, border, cvalue, per_batch=per_batch), input, coordinates,

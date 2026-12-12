@@ -35,7 +35,9 @@ def array_namespace(*arrays):
     Mixing NumPy and CuPy arrays in one call is an error: the caller must decide where the
     work runs.
     """
-    on_gpu = [is_cupy(a) for a in arrays if hasattr(a, "dtype") and hasattr(a, "shape")]
+    # A texture (xform.Texture) stands for the array it was made from.
+    on_gpu = [a.is_gpu if getattr(a, "_is_texture", False) else is_cupy(a)
+              for a in arrays if hasattr(a, "dtype") and hasattr(a, "shape")]
     if not on_gpu:
         raise TypeError("expected at least one NumPy or CuPy array")
     if any(on_gpu) and not all(on_gpu):

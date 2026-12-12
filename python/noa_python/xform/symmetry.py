@@ -220,7 +220,10 @@ def _sample(xp, input, components, rank: int, interp):
         return interpolate(input, coordinates, interp, Border.ZERO)
     first = input.ndim - rank
     n_batch = max(first, len(matrix_batch))
-    input = input.reshape((1,) * (n_batch - first) + tuple(input.shape))
+    if getattr(input, "_is_texture", False):
+        input = input.with_batch((1,) * (n_batch - first) + tuple(input.shape[:first]))
+    else:
+        input = input.reshape((1,) * (n_batch - first) + tuple(input.shape))
     coordinates = coordinates.reshape((1,) * (n_batch - len(matrix_batch)) + tuple(coordinates.shape))
     return interpolate(input, coordinates, interp, Border.ZERO, per_batch=True)
 
@@ -281,6 +284,9 @@ def symmetrize(
         raise ValueError("empty array detected")
     real = real_dtype(input.dtype)
     interp = Interp.parse(interp)
+    is_texture = getattr(input, "_is_texture", False)
+    if is_texture:  # the method is the texture's; out-of-bounds samples are zeros, as in noa
+        input.require_zero_border()
     first = input.ndim - rank
     input_shape = tuple(int(s) for s in input.shape[first:])
     if output_shape is None:
@@ -328,7 +334,12 @@ def symmetrize(
                 "larger than the input is out of bounds; pass an identity matrix to interpolate"
             )
         window = (Ellipsis,) + tuple(slice(0, s) for s in output_shape)
-        value = input[window]
+        if is_texture and input.array is None:
+            raise NotImplementedError(
+                "without pre/post matrices the input is read by index, which a hardware texture "
+                "cannot do; pass an identity matrix to interpolate"
+            )
+        value = (input.array if is_texture else input)[window]
     else:
         if post is not None:
             coordinates = _affine(post, coordinates, rank)

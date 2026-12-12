@@ -28,7 +28,13 @@ Differences from noa
   texture holds a prefiltered copy.
 - noa always allocates a CUDA array on a GPU. Here one is allocated only in the hardware cases
   above; in the others the texture keeps the array, since the result is the same.
-- Only ``transform_2d`` and ``transform_3d`` take a texture.
+- Textures are taken by ``transform_2d/3d``, ``cartesian2polar``, ``polar2cartesian``,
+  ``symmetrize_2d/3d``, the real-space projections, ``interpolate``, ``transform_spectrum_2d/3d``,
+  ``spectrum2polar``, ``interpolate_spectrum`` and, for the volume, ``extract_central_slices_3d``.
+  The functions that insert central slices take the slices as a texture only when the hardware
+  does not read it.
+- The hardware reads of spectra follow noa's source (``interpolate_spectrum_using_texture``) and
+  are compared here with the plain methods, not with noa's own textures.
 
 As in noa, a GPU texture refuses double precision, and a 3-D GPU texture refuses batches.
 """
@@ -86,33 +92,12 @@ __device__ inline float preprocess(COORD coordinate, COORD norm, int normalized)
     return (float)shifted;
 }
 
+// The texture read at the coordinate c (in samples, (z, y, x) order).
 // mode: 0 one fetch (NEAREST_FAST or LINEAR_FAST, the texture does the rest), 1 CUBIC_BSPLINE_FAST.
-extern "C" __global__ void transform_texture(
-    cudaTextureObject_t texture, const COORD* matrices, float* output,
-    const int* layers, const long long* matrix_batch,
-    long long total, long long points, int mode, int normalized,
-    long long size0, long long size1, long long size2, long long out1, long long out2)
+__device__ inline Value sample_texture(
+    cudaTextureObject_t texture, const COORD* c, const COORD* norm, int layer, int mode, int normalized)
 {
-    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-    if (e >= total)
-        return;
-    const long long b = e / points;
     const int n = RANK;
-    const COORD* m = matrices + matrix_batch[b] * n * (n + 1);
-    const long long p = e % points;
-    const long long index[3] = {p / (out1 * out2), (p / out2) % out1, p % out2};
-    const long long sizes[3] = {size0, size1, size2};
-    COORD c[3];
-    COORD norm[3];
-    for (int r = 0; r < n; ++r) {
-        COORD sum = m[r * (n + 1)] * (COORD)index[3 - n];
-        for (int column = 1; column < n; ++column)
-            sum = sum + m[r * (n + 1) + column] * (COORD)index[3 - n + column];
-        c[r] = sum + m[r * (n + 1) + n];
-        norm[r] = (COORD)1 / (COORD)sizes[3 - n + r];
-    }
-    const int layer = layers[b];
-
     Value value;
     value.re = 0.0f;
     value.im = 0.0f;
@@ -187,9 +172,214 @@ extern "C" __global__ void transform_texture(
         }
 #endif
     }
+    return value;
+}
+
+extern "C" __global__ void transform_texture(
+    cudaTextureObject_t texture, const COORD* matrices, float* output,
+    const int* layers, const long long* matrix_batch,
+    long long total, long long points, int mode, int normalized,
+    long long size0, long long size1, long long size2, long long out1, long long out2)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long b = e / points;
+    const int n = RANK;
+    const COORD* m = matrices + matrix_batch[b] * n * (n + 1);
+    const long long p = e % points;
+    const long long index[3] = {p / (out1 * out2), (p / out2) % out1, p % out2};
+    const long long sizes[3] = {size0, size1, size2};
+    COORD c[3];
+    COORD norm[3];
+    for (int r = 0; r < n; ++r) {
+        COORD sum = m[r * (n + 1)] * (COORD)index[3 - n];
+        for (int column = 1; column < n; ++column)
+            sum = sum + m[r * (n + 1) + column] * (COORD)index[3 - n + column];
+        c[r] = sum + m[r * (n + 1) + n];
+        norm[r] = (COORD)1 / (COORD)sizes[3 - n + r];
+    }
+    const Value value = sample_texture(texture, c, norm, layers[b], mode, normalized);
     output[e * COMPONENTS] = value.re;
 #if COMPONENTS == 2
     output[e * COMPONENTS + 1] = value.im;
+#endif
+}
+
+// The texture read at given coordinates: (Bc, points, RANK), one set per coordinate batch.
+extern "C" __global__ void interpolate_texture(
+    cudaTextureObject_t texture, const COORD* coordinates, float* output,
+    const int* layers, const long long* coordinate_batch,
+    long long total, long long points, int mode, int normalized,
+    long long size0, long long size1, long long size2)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long b = e / points;
+    const int n = RANK;
+    const COORD* c = coordinates + (coordinate_batch[b] * points + e % points) * n;
+    const long long sizes[3] = {size0, size1, size2};
+    COORD norm[3];
+    for (int r = 0; r < n; ++r)
+        norm[r] = (COORD)1 / (COORD)sizes[3 - n + r];
+    const Value value = sample_texture(texture, c, norm, layers[b], mode, normalized);
+    output[e * COMPONENTS] = value.re;
+#if COMPONENTS == 2
+    output[e * COMPONENTS + 1] = value.im;
+#endif
+}
+
+// -- spectra (noa interpolate_spectrum_using_texture) -------------------------------------------
+// The index along each axis of the frequency f, as a coordinate: the last axis of a half spectrum
+// is its own index.
+__device__ inline void frequency_to_index(COORD* f, const long long* sizes, int is_rfft, int centered)
+{
+    const int n = RANK;
+    for (int r = 0; r < n; ++r) {
+        if (is_rfft && r == n - 1)
+            continue;
+        const long long size = sizes[3 - n + r];
+        f[r] = centered ? f[r] + (COORD)(size / 2) : (f[r] < (COORD)0 ? f[r] + (COORD)size : f[r]);
+    }
+}
+
+// The texture read at the frequency f (not normalized coordinates: the border is ZERO), with the
+// frequency negated and the value conjugated first if flip is set and the last component is negative.
+__device__ inline Value fetch_frequency(
+    cudaTextureObject_t texture, const COORD* frequency, const long long* sizes, int layer,
+    int is_rfft, int centered, bool flip)
+{
+    const int n = RANK;
+    COORD f[3];
+    for (int r = 0; r < n; ++r)
+        f[r] = frequency[r];
+    float sign = 1.0f;
+    if (flip && f[n - 1] < (COORD)0) {
+        for (int r = 0; r < n; ++r)
+            f[r] = -f[r];
+        sign = -1.0f;
+    }
+    frequency_to_index(f, sizes, is_rfft, centered);
+    float v[3];
+    for (int r = 0; r < n; ++r)
+        v[r] = (float)(f[r] + (COORD)0.5);
+    Value value = fetch_raw(texture, v, layer);
+    value.im = value.im * sign;
+    return value;
+}
+
+// interp: 0 NEAREST_FAST, 1 LINEAR_FAST, 3 CUBIC_BSPLINE_FAST. sizes: the logical shape, right-aligned.
+extern "C" __global__ void interpolate_spectrum_texture(
+    cudaTextureObject_t texture, const COORD* frequencies, float* output,
+    const int* layers, const long long* frequency_batch,
+    long long total, long long points, int interp, int is_rfft, int centered, int always_flip,
+    long long size0, long long size1, long long size2)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long b = e / points;
+    const int n = RANK;
+    const COORD* given = frequencies + (frequency_batch[b] * points + e % points) * n;
+    const long long sizes[3] = {size0, size1, size2};
+    const int layer = layers[b];
+    COORD f[3];
+    for (int r = 0; r < n; ++r)
+        f[r] = given[r];
+
+    // One flip for the whole window where it holds two samples per axis.
+    float early_sign = 1.0f;
+    if (is_rfft && !always_flip && interp != 3 && f[n - 1] < (COORD)0) {
+        for (int r = 0; r < n; ++r)
+            f[r] = -f[r];
+        early_sign = -1.0f;
+    }
+
+    Value value;
+    value.re = 0.0f;
+    value.im = 0.0f;
+    if (interp != 3) {
+        // The texture does the interpolation and the addressing.
+        value = fetch_frequency(texture, f, sizes, layer, is_rfft, centered, false);
+    } else {
+        const bool flip = is_rfft;  // per sample: the window holds four samples per axis
+        COORD floored[3];
+        float w[3][4];
+        for (int r = 0; r < n; ++r) {
+            floored[r] = COORD_FLOOR(f[r]);
+            const float t = (float)(f[r] - floored[r]);
+            const float one_sixth = 1.0f / 6.0f;
+            const float two_third = 2.0f / 3.0f;
+            const float one_minus = 1.0f - t;
+            const float one_squared = one_minus * one_minus;
+            const float squared = t * t;
+            w[r][0] = one_sixth * one_squared * one_minus;
+            w[r][1] = two_third - 0.5f * squared * (2.0f - t);
+            w[r][2] = two_third - 0.5f * one_squared * (2.0f - one_minus);
+            w[r][3] = one_sixth * squared * t;
+        }
+        // Centred half spectra: two hardware lerps per axis. Otherwise the four samples per axis are
+        // fetched at their indices and weighted here.
+        const bool lerps = is_rfft && centered;
+        const int count = lerps ? 2 : 4;
+        COORD at[3][4];
+        float weight[3][4];
+        for (int r = 0; r < n; ++r) {
+            for (int i = 0; i < count; ++i) {
+                if (lerps) {
+                    weight[r][i] = w[r][2 * i] + w[r][2 * i + 1];
+                    at[r][i] = (COORD)(w[r][2 * i + 1] / weight[r][i]) + floored[r] + (i == 0 ? (COORD)-1 : (COORD)1);
+                } else {
+                    weight[r][i] = w[r][i];
+                    at[r][i] = (COORD)((long long)floored[r] + (i - 1));
+                }
+            }
+        }
+        COORD c[3];
+#if RANK == 2
+        for (int y = 0; y < count; ++y) {
+            Value value_y;
+            value_y.re = 0.0f;
+            value_y.im = 0.0f;
+            for (int x = 0; x < count; ++x) {
+                c[0] = at[0][y];
+                c[1] = at[1][x];
+                const Value fetched = fetch_frequency(texture, c, sizes, layer, is_rfft, centered, flip);
+                value_y.re = value_y.re + fetched.re * weight[1][x];
+                value_y.im = value_y.im + fetched.im * weight[1][x];
+            }
+            value.re = value.re + value_y.re * weight[0][y];
+            value.im = value.im + value_y.im * weight[0][y];
+        }
+#else
+        for (int z = 0; z < count; ++z) {
+            Value value_z;
+            value_z.re = 0.0f;
+            value_z.im = 0.0f;
+            for (int y = 0; y < count; ++y) {
+                Value value_y;
+                value_y.re = 0.0f;
+                value_y.im = 0.0f;
+                for (int x = 0; x < count; ++x) {
+                    c[0] = at[0][z];
+                    c[1] = at[1][y];
+                    c[2] = at[2][x];
+                    const Value fetched = fetch_frequency(texture, c, sizes, layer, is_rfft, centered, flip);
+                    value_y.re = value_y.re + fetched.re * weight[2][x];
+                    value_y.im = value_y.im + fetched.im * weight[2][x];
+                }
+                value_z.re = value_z.re + value_y.re * weight[1][y];
+                value_z.im = value_z.im + value_y.im * weight[1][y];
+            }
+            value.re = value.re + value_z.re * weight[0][z];
+            value.im = value.im + value_z.im * weight[0][z];
+        }
+#endif
+    }
+    output[e * COMPONENTS] = value.re;
+#if COMPONENTS == 2
+    output[e * COMPONENTS + 1] = value.im * early_sign;
 #endif
 }
 """
@@ -197,20 +387,38 @@ extern "C" __global__ void transform_texture(
 _KERNELS: dict = {}
 
 
-def _kernel(xp, rank: int, components: int, coord: np.dtype):
+def texture_source(rank: int, components: int, coord: np.dtype) -> str:
+    """The device functions and kernels above for one rank, number of components and coordinate type."""
+    single = np.dtype(coord) == np.float32
+    return (
+        _SOURCE.replace("COORD_FLOOR", "floorf" if single else "floor")
+        .replace("COORD", "float" if single else "double")
+        .replace("COMPONENTS", str(components))
+        .replace("RANK", str(rank))
+    )
+
+
+def _kernel(xp, name: str, rank: int, components: int, coord: np.dtype):
     key = (rank, components, coord.name)
-    kernel = _KERNELS.get(key)
-    if kernel is None:
-        single = coord == np.float32
-        source = (
-            _SOURCE.replace("COORD_FLOOR", "floorf" if single else "floor")
-            .replace("COORD", "float" if single else "double")
-            .replace("COMPONENTS", str(components))
-            .replace("RANK", str(rank))
-        )
-        kernel = xp.RawKernel(source, "transform_texture", options=("--fmad=false",))
-        _KERNELS[key] = kernel
-    return kernel
+    module = _KERNELS.get(key)
+    if module is None:
+        module = xp.RawModule(code=texture_source(rank, components, coord), options=("--fmad=false",))
+        _KERNELS[key] = module
+    return module.get_function(name)
+
+
+def _layers(xp, in_batch, out_batch):
+    """The layer every output batch element reads: an input batch axis of size 1 is broadcast."""
+    layers = xp.zeros(out_batch, dtype=xp.int64)
+    stride = 1
+    for axis in range(len(out_batch) - 1, -1, -1):
+        n_in = in_batch[axis]
+        if n_in != 1:
+            shape = [1] * len(out_batch)
+            shape[axis] = n_in
+            layers = layers + (xp.arange(n_in, dtype=xp.int64) * stride).reshape(shape)
+        stride *= n_in
+    return xp.ascontiguousarray(layers.astype(xp.int32)).reshape(-1)
 
 
 class Texture:
@@ -266,6 +474,7 @@ class Texture:
         if prefilter and self.interp.is_almost_any(Interp.CUBIC_BSPLINE):
             array = cubic_bspline_prefilter(array, rank=rank)
 
+        self._xp = xp
         self._object = None  # the CUDA texture object, in the hardware cases
         self._array = None  # the data, in the others
         if self.is_gpu and self.border in _HARDWARE_BORDERS and self.interp in _HARDWARE_INTERPS:
@@ -273,10 +482,145 @@ class Texture:
         else:
             self._array = array
 
+    _is_texture = True  # what ``backend.array_namespace`` and ``interpolate`` look for
+
     @property
     def is_hardware(self) -> bool:
         """Whether the samples are read and interpolated by the texture hardware."""
         return self._object is not None
+
+    @property
+    def ndim(self) -> int:
+        return len(self.shape)
+
+    @property
+    def size(self) -> int:
+        return math.prod(self.shape)
+
+    @property
+    def array(self):
+        """The data the plain methods read (prefiltered if the texture prefilters), or None for a
+        hardware texture, whose data live in a CUDA array."""
+        return self._array
+
+    def with_batch(self, batch: tuple[int, ...]) -> "Texture":
+        """The same texture seen with other batch axes (same number of elements): no data are copied."""
+        batch = tuple(int(s) for s in batch)
+        if math.prod(batch) != math.prod(self.shape[: len(self.shape) - self.rank]):
+            raise ValueError(f"cannot view the batch axes {self.shape[: len(self.shape) - self.rank]} as {batch}")
+        other = object.__new__(Texture)
+        other.__dict__.update(self.__dict__)
+        other.shape = batch + self.shape[len(self.shape) - self.rank:]
+        if self._array is not None:
+            other._array = self._array.reshape(other.shape)
+        return other
+
+    def require_zero_border(self) -> None:
+        """noa's check in the functions that read out-of-bounds samples as zero."""
+        if self.border is not Border.ZERO:
+            raise ValueError(f"The texture border mode should be {Border.ZERO!r}, but got {self.border!r}")
+
+    def interpolate_spectrum(self, layout, frequency, shape, *, per_batch: bool = False,
+                             always_flip_per_index: bool = False, bounds=None):
+        """The texture, holding spectra in the input layout of ``layout``, read at ``frequency`` (in
+        samples) with its own method: what ``interpolation_spectrum.interpolate_spectrum`` returns
+        for an array, and the same arguments.
+
+        A hardware texture is read as noa reads one (``interpolate_spectrum_using_texture``): the
+        texture addresses the samples, so nothing is checked against the frequency bounds, a sample
+        outside the stored array is zero, and in a non-centred layout the hardware interpolation does
+        not wrap around between the highest positive and the lowest negative frequency.
+        """
+        from ..fft.layout import Layout
+        from .interpolation_spectrum import interpolate_spectrum
+
+        self.require_zero_border()
+        if not self.is_hardware:
+            return interpolate_spectrum(layout, self._array, frequency, shape, self.interp, per_batch=per_batch,
+                                        always_flip_per_index=always_flip_per_index, bounds=bounds)
+        layout = Layout.parse(layout)
+        xp = self._xp
+        rank = self.rank
+        if frequency.ndim < 1 or int(frequency.shape[-1]) != rank:
+            raise ValueError(f"a {rank}-D texture is read at frequencies (.., {rank}), but got {frequency.shape}")
+        if frequency.dtype not in (np.dtype(np.float32), np.dtype(np.float64)):
+            frequency = frequency.astype(np.float64)
+        first = len(self.shape) - rank
+        logical = tuple(int(s) for s in shape)[-rank:]
+        physical = logical[:-1] + (logical[-1] // 2 + 1,) if layout.is_hx2xx else logical
+        if self.shape[first:] != physical:
+            raise ValueError(
+                f"given the logical shape {logical} and the layout {layout}, the texture should hold "
+                f"{physical} per spectrum, but got {self.shape[first:]}"
+            )
+        output, layers, which, n_points = self._launch_layout(frequency, per_batch)
+        total = int(layers.size) * n_points
+        if total == 0:
+            return output
+        sizes = (1,) * (3 - rank) + logical
+        threads = 256
+        frequency = xp.ascontiguousarray(frequency)
+        _kernel(xp, "interpolate_spectrum_texture", rank, 2 if self.dtype.kind == "c" else 1, frequency.dtype)(
+            ((total + threads - 1) // threads,), (threads,),
+            (self._object, frequency, output, layers, which, np.int64(total), np.int64(n_points),
+             np.int32({Interp.NEAREST_FAST: 0, Interp.LINEAR_FAST: 1, Interp.CUBIC_BSPLINE_FAST: 3}[self.interp]),
+             np.int32(layout.is_hx2xx), np.int32(layout.is_xc2xx), np.int32(bool(always_flip_per_index)),
+             np.int64(sizes[0]), np.int64(sizes[1]), np.int64(sizes[2])),
+        )
+        return output
+
+    def _launch_layout(self, points_array, per_batch: bool):
+        """(empty output, layer of every output batch, batch of points of every output batch, points per batch)
+        for an array ``([Bc..,] P.., rank)`` of coordinates or frequencies."""
+        xp = self._xp
+        first = len(self.shape) - self.rank
+        in_batch = self.shape[:first]
+        if per_batch:
+            if points_array.ndim - 1 < first:
+                raise ValueError(
+                    f"per_batch points need the {first} batch axes of the texture, but got {points_array.shape}"
+                )
+            points = tuple(points_array.shape[first:-1])
+            point_batch = tuple(points_array.shape[:first])
+            out_batch = np.broadcast_shapes(in_batch, point_batch)
+        else:
+            points = tuple(points_array.shape[:-1])
+            point_batch = ()
+            out_batch = in_batch
+        which = xp.arange(math.prod(point_batch), dtype=xp.int64).reshape(point_batch)
+        which = xp.ascontiguousarray(xp.broadcast_to(which, out_batch)).reshape(-1)
+        output = xp.empty(tuple(out_batch) + points, dtype=self.dtype)
+        return output, _layers(xp, in_batch, out_batch), which, math.prod(points)
+
+    def interpolate(self, coordinates, *, per_batch: bool = False):
+        """The texture read at ``coordinates``, with its own method and border: what
+        ``interpolation.interpolate`` returns for an array, and the same arguments."""
+        from .interpolation import interpolate
+
+        if not self.is_hardware:
+            return interpolate(self._array, coordinates, self.interp, self.border, self.cvalue, per_batch=per_batch)
+        xp = self._xp
+        rank = self.rank
+        if coordinates.ndim < 1 or int(coordinates.shape[-1]) != rank:
+            raise ValueError(f"a {rank}-D texture is read at coordinates (.., {rank}), but got {coordinates.shape}")
+        if coordinates.dtype not in (np.dtype(np.float32), np.dtype(np.float64)):
+            coordinates = coordinates.astype(np.float64)
+        first = len(self.shape) - rank
+        output, layers, which, n_points = self._launch_layout(coordinates, per_batch)
+        total = int(layers.size) * n_points
+        if total == 0:
+            return output
+        sizes = (1,) * (3 - rank) + self.shape[first:]
+        coordinates = xp.ascontiguousarray(coordinates)
+        threads = 256
+        _kernel(xp, "interpolate_texture", rank, 2 if self.dtype.kind == "c" else 1, coordinates.dtype)(
+            ((total + threads - 1) // threads,), (threads,),
+            (self._object, coordinates, output, layers, which, np.int64(total), np.int64(n_points),
+             np.int32(self.interp is Interp.CUBIC_BSPLINE_FAST),
+             np.int32(self.border in (Border.PERIODIC, Border.MIRROR)),
+             np.int64(sizes[0]), np.int64(sizes[1]), np.int64(sizes[2])),
+        )
+        return output
 
     def _allocate(self, xp, array):
         from cupy.cuda import texture as cuda_texture
@@ -311,17 +655,7 @@ def transform_texture(xp, texture: Texture, matrices, matrix_batch, in_batch, ou
     rank = texture.rank
     components = 2 if texture.dtype.kind == "c" else 1
     spatial = texture.shape[len(texture.shape) - rank:]
-    # The layer every output batch element reads: an input batch axis of size 1 is broadcast.
-    layers = xp.zeros(out_batch, dtype=xp.int64)
-    stride = 1
-    for axis in range(len(out_batch) - 1, -1, -1):
-        n_in = in_batch[axis]
-        if n_in != 1:
-            shape = [1] * len(out_batch)
-            shape[axis] = n_in
-            layers = layers + (xp.arange(n_in, dtype=xp.int64) * stride).reshape(shape)
-        stride *= n_in
-    layers = xp.ascontiguousarray(layers.astype(xp.int32)).reshape(-1)
+    layers = _layers(xp, in_batch, out_batch)
     matrix_batch = xp.ascontiguousarray(xp.broadcast_to(matrix_batch, out_batch), dtype=xp.int64).reshape(-1)
     matrices = xp.ascontiguousarray(matrices)
     n_points = math.prod(output_shape)
@@ -329,7 +663,7 @@ def transform_texture(xp, texture: Texture, matrices, matrix_batch, in_batch, ou
     output = xp.empty(tuple(out_batch) + tuple(output_shape), dtype=texture.dtype)
     sizes = (1,) * (3 - rank) + tuple(spatial)
     threads = 256
-    _kernel(xp, rank, components, matrices.dtype)(
+    _kernel(xp, "transform_texture", rank, components, matrices.dtype)(
         ((total + threads - 1) // threads,), (threads,),
         (texture._object, matrices, output, layers, matrix_batch,
          np.int64(total), np.int64(n_points),

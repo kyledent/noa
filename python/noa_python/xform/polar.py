@@ -280,6 +280,8 @@ def _check_input(input, name: str):
         raise ValueError(f"{name} should have two or more axes, but got {input.ndim}")
     if input.size == 0:
         raise ValueError("empty array detected")
+    if getattr(input, "_is_texture", False):  # out-of-bounds samples are zeros, as in noa
+        input.require_zero_border()
     return xp, real_dtype(input.dtype)
 
 

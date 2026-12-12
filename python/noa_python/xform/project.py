@@ -23,8 +23,10 @@ Forward projection integrates along the projection axis over a *projection windo
 the ray crosses a plane through the centre of the volume, ``volume_shape // 2``. The sum is not
 scaled by the step.
 
-Supported interpolation methods, as in noa: nearest, linear, cubic and cubic B-spline (the
-``_FAST`` names are the plain methods; the Lanczos methods are refused). Cubic B-spline reads
+Supported interpolation methods, as in noa: nearest, linear, cubic and cubic B-spline (with an
+array the ``_FAST`` names are the plain methods; the Lanczos methods are refused). The images or
+the volume may be a :class:`~noa_python.xform.Texture` with ``Border.ZERO``: its method is used,
+and on a GPU the ``_FAST`` methods are read by the texture hardware. Cubic B-spline reads
 the data as B-spline coefficients: prefilter first.
 
 The work is done in blocks, so the memory used on top of the output is bounded by the block
@@ -56,6 +58,17 @@ def _parse_interp(interp) -> Interp:
     if not interp.is_almost_any(*_SUPPORTED):
         raise ValueError(f"The interp mode {interp.name} is not supported")
     return interp.erase_fast()
+
+
+def _unwrap(input, interp, rank: int, name: str):
+    """``(data, interp)`` of an array or a texture. A texture brings its own method; ``data`` is the
+    texture itself when the hardware reads it, and the array it holds otherwise."""
+    if not getattr(input, "_is_texture", False):
+        return input, _parse_interp(interp)
+    if input.rank != rank:
+        raise ValueError(f"{name} should be a {rank}-D texture, but its rank is {input.rank}")
+    input.require_zero_border()  # out-of-bounds samples are zeros, as in noa
+    return (input if input.is_hardware else input.array), _parse_interp(input.interp)
 
 
 def _shape_nd(shape, n: int, name: str) -> tuple[int, ...]:
@@ -209,7 +222,7 @@ def backward_project_3d(
     The images are summed in order, with no normalisation and no weighting.
     """
     xp = array_namespace(input_images)
-    interp = _parse_interp(interp)
+    input_images, interp = _unwrap(input_images, interp, 2, "input_images")
     _check_data(input_images, "input_images")
     volume_shape = _shape_nd(volume_shape, 3, "volume_shape")
     in_batch = tuple(int(s) for s in input_images.shape[:-3])
@@ -401,7 +414,7 @@ def forward_project_3d(
     ``size // 2`` lies on a plane through ``volume_shape // 2``; the samples are summed.
     """
     xp = array_namespace(input_volume)
-    interp = _parse_interp(interp)
+    input_volume, interp = _unwrap(input_volume, interp, 3, "input_volume")
     _check_data(input_volume, "input_volume")
     volume_shape = tuple(int(s) for s in input_volume.shape[-3:])
     in_batch = tuple(int(s) for s in input_volume.shape[:-3])
@@ -494,7 +507,7 @@ def backward_and_forward_project_3d(
     round; the code, and this port, use them as stated here.
     """
     xp = array_namespace(input_images)
-    interp = _parse_interp(interp)
+    input_images, interp = _unwrap(input_images, interp, 2, "input_images")
     _check_data(input_images, "input_images")
     volume_shape = _shape_nd(volume_shape, 3, "volume_shape")
     in_batch = tuple(int(s) for s in input_images.shape[:-3])
