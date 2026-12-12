@@ -277,6 +277,145 @@ def _as_int(v) -> int:
     return int(v)
 
 
+_SEARCH_SOURCE = r"""
+// One block per map. Every thread scans a share of the search region and keeps its highest value
+// (the lowest position among equal values, as argmax does); thread 0 then reduces over the threads.
+// The region is `sizes` positions per axis from `offsets`, in the centred frame if sub_centered, in
+// the order of the layout otherwise. With `ellipse`, a value outside the ellipse of the radii
+// (centre n / 2, single precision) is multiplied by zero, not left out.
+extern "C" __global__ void search_peaks(
+    const T* maps, long long* indices, double* centered_indices, T* values, T* averaged,
+    const long long* shape, const long long* offsets, const long long* sizes, const float* radii,
+    int rank, int map_centered, int sub_centered, int ellipse)
+{
+    __shared__ T shared_value[256];
+    __shared__ long long shared_position[256];
+    const long long b = blockIdx.x;
+    long long elements = 1, positions = 1;
+    for (int a = 0; a < rank; ++a) {
+        elements *= shape[a];
+        positions *= sizes[a];
+    }
+    const T* map = maps + b * elements;
+
+    T best = (T)0;
+    long long best_position = -1;
+    for (long long j = threadIdx.x; j < positions; j += blockDim.x) {
+        long long rest = j, linear = 0, stride = 1;
+        float rho = 0.0f;
+        // Axes from the last to the first; rho is summed from the first, so its terms are kept.
+        float terms[3];
+        for (int a = rank - 1; a >= 0; --a) {
+            const long long p = rest % sizes[a] + offsets[a];
+            rest /= sizes[a];
+            const long long n = shape[a];
+            const long long stored = (sub_centered && !map_centered)
+                ? (p < n / 2 ? p + (n + 1) / 2 : p - n / 2) : p;
+            linear += stored * stride;
+            stride *= n;
+            const float c = ((float)p - (float)(n / 2)) / radii[a];
+            terms[a] = c * c;
+        }
+        T value = map[linear];
+        if (ellipse) {
+            rho = terms[0];
+            for (int a = 1; a < rank; ++a)
+                rho = rho + terms[a];
+            value = value * (rho <= 1.0f ? (T)1 : (T)0);
+        }
+        if (best_position < 0 || value > best) {
+            best = value;
+            best_position = j;
+        }
+    }
+    shared_value[threadIdx.x] = best;
+    shared_position[threadIdx.x] = best_position;
+    __syncthreads();
+    if (threadIdx.x != 0)
+        return;
+    for (int t = 1; t < (int)blockDim.x; ++t) {
+        const long long position = shared_position[t];
+        if (position < 0)
+            continue;
+        if (best_position < 0 || shared_value[t] > best || (shared_value[t] == best && position < best_position)) {
+            best = shared_value[t];
+            best_position = position;
+        }
+    }
+    long long rest = best_position;
+    double sum = 0.0;
+    for (int a = rank - 1; a >= 0; --a) {
+        const long long p = rest % sizes[a] + offsets[a];
+        rest /= sizes[a];
+        const long long n = shape[a];
+        const long long stored = (sub_centered && !map_centered) ? (p < n / 2 ? p + (n + 1) / 2 : p - n / 2) : p;
+        const long long centred = (sub_centered || map_centered) ? p : (p < (n + 1) / 2 ? p + n / 2 : p - (n + 1) / 2);
+        indices[b * rank + a] = stored;
+        centered_indices[b * rank + a] = (double)centred;
+    }
+    for (int a = 0; a < rank; ++a)
+        sum = sum + (double)best;
+    values[b] = best;
+    averaged[b] = (T)(sum / (double)rank);
+}
+"""
+_SEARCH_KERNELS: dict = {}
+#: Largest search region, in positions per map, given to the kernel. It scans a map with one block of
+#: 256 threads, which wins for the small regions a maximum lag leaves and loses to the array
+#: expressions (a device-wide argmax) for whole large maps.
+_SEARCH_KERNEL_POSITIONS = 1 << 16
+
+
+def _use_search_kernel(xp, shape_r, maximum_lag) -> bool:
+    if xp is np:
+        return False
+    apply_ellipse, _, _, sizes = _search_region(shape_r, maximum_lag)
+    return math.prod(sizes if apply_ellipse else shape_r) <= _SEARCH_KERNEL_POSITIONS
+
+
+def _search_region(shape_r, maximum_lag):
+    """(apply_ellipse, lags, offsets, sizes) of the search: the sub-region of the centred map within
+    the maximum lag, or the whole map when no lag is given."""
+    apply_ellipse = False
+    lags, offsets, sizes = [], [], []
+    for n, lag in zip(shape_r, maximum_lag):
+        allowed = n // 2
+        if lag < 0:
+            lags.append(allowed)
+        else:
+            lags.append(min(allowed, int(math.ceil(lag))))
+            apply_ellipse = True
+        offsets.append(allowed - lags[-1])
+        sizes.append(min(lags[-1] * 2 + 1, n))
+    return apply_ellipse, lags, offsets, sizes
+
+
+def _search_gpu(xp, maps, shape_r, centered: bool, maximum_lag):
+    """:func:`_search` as one kernel launch. Returns the memory indices ``(nb, rank)``, the same
+    indices in the centred convention as float64, the values, and the values averaged over the axes
+    as the registration of radius 0 averages them."""
+    nb = int(maps.shape[0])
+    rank = len(shape_r)
+    apply_ellipse, lags, offsets, sizes = _search_region(shape_r, maximum_lag)
+    if not apply_ellipse:  # the whole map, in the order of the layout
+        offsets, sizes = [0] * rank, list(shape_r)
+    kernel = _SEARCH_KERNELS.get(maps.dtype.name)
+    if kernel is None:
+        source = f"typedef {'float' if maps.dtype == np.float32 else 'double'} T;\n" + _SEARCH_SOURCE
+        kernel = _SEARCH_KERNELS[maps.dtype.name] = xp.RawKernel(source, "search_peaks", options=("--fmad=false",))
+    indices = xp.empty((nb, rank), dtype=xp.int64)
+    centered_indices = xp.empty((nb, rank), dtype=xp.float64)
+    values = xp.empty((nb,), dtype=maps.dtype)
+    averaged = xp.empty((nb,), dtype=maps.dtype)
+    radii = np.array([max(np.float32(lag), np.float32(1e-6)) for lag in lags], dtype=np.float32)
+    kernel((nb,), (256,),
+           (xp.ascontiguousarray(maps), indices, centered_indices, values, averaged,
+            xp.asarray(np.array(shape_r, dtype=np.int64)), xp.asarray(np.array(offsets, dtype=np.int64)),
+            xp.asarray(np.array(sizes, dtype=np.int64)), xp.asarray(radii),
+            np.int32(rank), np.int32(centered), np.int32(apply_ellipse or centered), np.int32(apply_ellipse)))
+    return indices, centered_indices, values, averaged
+
+
 def _search(xp, maps, shape_r, centered: bool, maximum_lag):
     """Per batch, the memory indices of the highest value and that value (masked, as in noa)."""
     nb = maps.shape[0]
@@ -289,17 +428,11 @@ def _search(xp, maps, shape_r, centered: bool, maximum_lag):
         indices = [xp.full((nb,), w, dtype=index_t) for w in where]
         return indices, maps[(slice(None),) + where]
 
-    apply_ellipse = False
-    lags, offsets, sizes = [], [], []
-    for n, lag in zip(shape_r, maximum_lag):
-        allowed = n // 2
-        if lag < 0:
-            lags.append(allowed)
-        else:
-            lags.append(min(allowed, int(math.ceil(lag))))
-            apply_ellipse = True
-        offsets.append(allowed - lags[-1])
-        sizes.append(min(lags[-1] * 2 + 1, n))
+    if _use_search_kernel(xp, shape_r, maximum_lag):  # one launch: the same positions, in the same order
+        indices, _, values, _ = _search_gpu(xp, maps, shape_r, centered, maximum_lag)
+        return [indices[:, axis] for axis in range(rank)], values
+
+    apply_ellipse, lags, offsets, sizes = _search_region(shape_r, maximum_lag)
 
     if not apply_ellipse:
         # The whole map is searched: the order of the layout is as good as the centred one.
@@ -510,6 +643,10 @@ def cross_correlation_peaks(
     shape_r = tuple(int(n) for n in maps.shape[maps.ndim - rank:])
     collapsed = maps.reshape((-1,) + shape_r)
     centered = layout.is_xc2xx
+    if all(r == 0 for r in radii) and not all(v == 0 for v in lags) and _use_search_kernel(xp, shape_r, lags):
+        # Nothing to fit: the kernel of the search returns the coordinates and the values at once.
+        _, coordinates, _, values = _search_gpu(xp, collapsed, shape_r, centered, lags)
+        return coordinates.reshape(shape_b + (rank,)), values.reshape(shape_b)
     indices, values = _search(xp, collapsed, shape_r, centered, lags)
     coordinates, values = _register(xp, collapsed, shape_r, centered, radii, indices, values)
     return coordinates.reshape(shape_b + (rank,)), values.reshape(shape_b)

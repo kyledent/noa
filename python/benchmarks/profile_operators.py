@@ -345,6 +345,11 @@ def build_cases(xp, scale: float):
         x = real((8, n2, n2))
         return lambda: signal.cross_correlation_peaks_2d("f2f", x)
 
+    @case("signal.cross_correlation_peaks_2d fc x40, lag 20, no fit", 40 * 41 * 41)
+    def _():
+        x = real((40, size(512), size(512)))
+        return lambda: signal.cross_correlation_peaks_2d("fc", x, registration_radius=0, maximum_lag=(20.0, 20.0))
+
     # -- runtime ---------------------------------------------------------------------------------
     @case("normalize_per_batch x8", 8 * n2 * n2)
     def _():
