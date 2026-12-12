@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(_CUPY is None, reason="needs CuPy and a device")
 CASES = [  # shape, rank, maximum_lag
     ((5, 64), 1, -1.0), ((5, 65), 1, 7.5), ((3, 1), 1, -1.0),
     ((4, 40, 41), 2, -1.0), ((4, 40, 41), 2, (6.0, 9.0)), ((2, 3, 33, 32), 2, (-1.0, 5.0)),
-    ((40, 300, 301), 2, (20.0, 20.0)), ((2, 31, 30), 2, 100.0),
+    ((40, 300, 301), 2, (20.0, 20.0)), ((2, 31, 30), 2, 100.0), ((3, 300, 301), 2, (128.0, 128.0)),
     ((3, 12, 13, 14), 3, -1.0), ((3, 12, 13, 14), 3, (3.0, 2.2, 4.0)), ((2, 9, 8, 7), 3, (0.0, 2.0, 0.0)),
 ]
 
@@ -47,8 +47,8 @@ def test_the_kernel_and_the_array_expressions_agree_on_the_device(rng, monkeypat
                 without = signal.cross_correlation_peaks("fc", maps, **options)
             np.testing.assert_array_equal(to_np(with_kernel[0]), to_np(without[0]))
             np.testing.assert_array_equal(to_np(with_kernel[1]), to_np(without[1]))
-    big = _CUPY.asarray(rng.normal(size=(2, 300, 301)).astype(np.float32))  # beyond the limit as it is
-    assert 300 * 301 > module._SEARCH_KERNEL_POSITIONS
+    big = _CUPY.asarray(rng.normal(size=(2, 400, 401)).astype(np.float32))  # beyond the limit as it is
+    assert 400 * 401 > module._SEARCH_KERNEL_POSITIONS
     np.testing.assert_array_equal(to_np(signal.cross_correlation_peaks_2d("f", big)[0]),
                                   signal.cross_correlation_peaks_2d("f", to_np(big))[0])
 

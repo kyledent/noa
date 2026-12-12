@@ -361,9 +361,10 @@ extern "C" __global__ void search_peaks(
 """
 _SEARCH_KERNELS: dict = {}
 #: Largest search region, in positions per map, given to the kernel. It scans a map with one block of
-#: 256 threads, which wins for the small regions a maximum lag leaves and loses to the array
-#: expressions (a device-wide argmax) for whole large maps.
-_SEARCH_KERNEL_POSITIONS = 1 << 16
+#: 256 threads, which wins for the regions a maximum lag leaves and loses to the array expressions
+#: (a device-wide argmax) for whole large maps. Measured with benchmarks/peak_search_crossover.py:
+#: the two cross between 130,000 and 260,000 positions.
+_SEARCH_KERNEL_POSITIONS = 1 << 17
 
 
 def _use_search_kernel(xp, shape_r, maximum_lag) -> bool:
