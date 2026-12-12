@@ -105,38 +105,13 @@ __device__ inline bool axis_index(int border, long long size, long long raw, lon
 }
 
 // Interpolation codes: 0 nearest, 1 linear, 2 cubic, 3 cubic B-spline, 14/16/18 Lanczos 4/6/8.
-extern "C" __global__ void interpolate(
-    const REAL* input, const COORD* coordinates, REAL* output,
-    const long long* offsets, const long long* coordinate_batch,
-    long long total, long long points, int n, int components, int interp, int border,
-    long long size0, long long size1, long long size2, REAL fill_real, REAL fill_imag,
-    int affine, long long out1, long long out2)
+// The value at the coordinate c (n components, the last one along the last axis) of the array that
+// starts at input[base * components]; sizes holds the three sizes, right-aligned. One result per part.
+__device__ inline void sample_at(
+    const REAL* input, long long base, const COORD* c, int n, int components, int interp, int border,
+    const long long* sizes, REAL fill_real, REAL fill_imag, REAL* result)
 {
-    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-    if (e >= total)
-        return;
-    const long long b = e / points;
-    COORD c[3];
-    if (affine) {
-        // coordinates holds one n x (n + 1) matrix per batch: the point is matrix @ (index, 1), summed
-        // from the left. The points of a batch are the elements of an output of (.., out1, out2).
-        const COORD* m = coordinates + coordinate_batch[b] * n * (n + 1);
-        const long long p = e % points;
-        const long long index[3] = {p / (out1 * out2), (p / out2) % out1, p % out2};
-        for (int r = 0; r < n; ++r) {
-            COORD sum = m[r * (n + 1)] * (COORD)index[3 - n];
-            for (int column = 1; column < n; ++column)
-                sum = sum + m[r * (n + 1) + column] * (COORD)index[3 - n + column];
-            c[r] = sum + m[r * (n + 1) + n];
-        }
-    } else {
-        const COORD* given = coordinates + (coordinate_batch[b] * points + e % points) * n;
-        for (int r = 0; r < n; ++r)
-            c[r] = given[r];
-    }
-    const long long base = offsets[b];
-    const long long sizes[3] = {size0, size1, size2};
-    const long long strides[3] = {size1 * size2, size2, 1};
+    const long long strides[3] = {sizes[1] * sizes[2], sizes[2], 1};
     const int window = interp == 0 ? 1 : (interp == 1 ? 2 : (interp < 10 ? 4 : interp - 10));
     const int start = -((window - 1) / 2);
 
@@ -189,8 +164,46 @@ extern "C" __global__ void interpolate(
             }
             sum0 = sum0 + sum1 * weight[0][k0];
         }
-        output[e * components + part] = sum0;
+        result[part] = sum0;
     }
+}
+"""
+
+_REAL_SPACE_KERNEL = r"""
+extern "C" __global__ void interpolate(
+    const REAL* input, const COORD* coordinates, REAL* output,
+    const long long* offsets, const long long* coordinate_batch,
+    long long total, long long points, int n, int components, int interp, int border,
+    long long size0, long long size1, long long size2, REAL fill_real, REAL fill_imag,
+    int affine, long long out1, long long out2)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long b = e / points;
+    COORD c[3];
+    if (affine) {
+        // coordinates holds one n x (n + 1) matrix per batch: the point is matrix @ (index, 1), summed
+        // from the left. The points of a batch are the elements of an output of (.., out1, out2).
+        const COORD* m = coordinates + coordinate_batch[b] * n * (n + 1);
+        const long long p = e % points;
+        const long long index[3] = {p / (out1 * out2), (p / out2) % out1, p % out2};
+        for (int r = 0; r < n; ++r) {
+            COORD sum = m[r * (n + 1)] * (COORD)index[3 - n];
+            for (int column = 1; column < n; ++column)
+                sum = sum + m[r * (n + 1) + column] * (COORD)index[3 - n + column];
+            c[r] = sum + m[r * (n + 1) + n];
+        }
+    } else {
+        const COORD* given = coordinates + (coordinate_batch[b] * points + e % points) * n;
+        for (int r = 0; r < n; ++r)
+            c[r] = given[r];
+    }
+    const long long sizes[3] = {size0, size1, size2};
+    REAL result[2];
+    sample_at(input, offsets[b], c, n, components, interp, border, sizes, fill_real, fill_imag, result);
+    for (int part = 0; part < components; ++part)
+        output[e * components + part] = result[part];
 }
 """
 
@@ -208,18 +221,12 @@ __device__ inline bool frequency_tap(
 
 // geometry: lowest[3], highest[3], logical[3], physical[3], for the axes the data have, right-aligned.
 // flip: 0 full layout, 1 half layout with a flip per sample, 2 half layout with one early flip.
-extern "C" __global__ void interpolate_spectrum(
-    const REAL* input, const COORD* frequencies, REAL* output,
-    const long long* offsets, const long long* frequency_batch, const long long* geometry,
-    long long total, long long points, int n, int components, int interp,
-    int is_rfft, int centered, int flip)
+// The value at the frequency f (in samples; n components) of the spectrum that starts at
+// input[base * components]. One result per part.
+__device__ inline void sample_spectrum_at(
+    const REAL* input, long long base, const COORD* f, int n, int components, int interp,
+    const long long* geometry, int is_rfft, int centered, int flip, REAL* result)
 {
-    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-    if (e >= total)
-        return;
-    const long long b = e / points;
-    const COORD* f = frequencies + (frequency_batch[b] * points + e % points) * n;
-    const long long base = offsets[b];
     const long long* lowest = geometry;
     const long long* highest = geometry + 3;
     const long long* logical = geometry + 6;
@@ -311,8 +318,27 @@ extern "C" __global__ void interpolate_spectrum(
             }
             sum0 = sum0 + sum1 * weight[0][k0];
         }
-        output[e * components + part] = (early && part == 1) ? -sum0 : sum0;
+        result[part] = (early && part == 1) ? -sum0 : sum0;
     }
+}
+"""
+
+_SPECTRUM_KERNEL = r"""
+extern "C" __global__ void interpolate_spectrum(
+    const REAL* input, const COORD* frequencies, REAL* output,
+    const long long* offsets, const long long* frequency_batch, const long long* geometry,
+    long long total, long long points, int n, int components, int interp,
+    int is_rfft, int centered, int flip)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long b = e / points;
+    const COORD* f = frequencies + (frequency_batch[b] * points + e % points) * n;
+    REAL result[2];
+    sample_spectrum_at(input, offsets[b], f, n, components, interp, geometry, is_rfft, centered, flip, result);
+    for (int part = 0; part < components; ++part)
+        output[e * components + part] = result[part];
 }
 """
 
@@ -322,20 +348,49 @@ _INTERP_CODES = {"NEAREST": 0, "LINEAR": 1, "CUBIC": 2, "CUBIC_BSPLINE": 3, "LAN
 _BORDER_CODES = {"ZERO": 0, "VALUE": 0, "CLAMP": 1, "PERIODIC": 2, "MIRROR": 3, "REFLECT": 4}
 
 
+def specialise(source: str, real: np.dtype, coord: np.dtype) -> str:
+    """The CUDA source with REAL and COORD (and their math functions) replaced by the two types."""
+    single, single_coord = np.dtype(real) == np.float32, np.dtype(coord) == np.float32
+    return (
+        source
+        .replace("REAL_EPS", "1.1920928955078125e-07" if single else "2.220446049250313e-16")
+        .replace("REAL_SIN", "sinf" if single else "sin")
+        .replace("REAL_COS", "cosf" if single else "cos")
+        .replace("COORD_ROUND", "roundf" if single_coord else "round")
+        .replace("COORD_FLOOR", "floorf" if single_coord else "floor")
+        .replace("REAL", "float" if single else "double")
+        .replace("COORD", "float" if single_coord else "double")
+    )
+
+
+def spectrum_source() -> str:
+    """Device functions ``axis_weights``, ``frequency_tap`` and ``sample_spectrum_at``, to be specialised."""
+    return _WEIGHTS_SOURCE + _SPECTRUM_SOURCE
+
+
+def spectrum_geometry(lowest, highest, logical, physical) -> np.ndarray:
+    """The ``geometry`` argument of ``sample_spectrum_at``: four right-aligned triplets."""
+    pad = 3 - len(logical)
+    return np.array(
+        [0] * pad + [int(v) for v in lowest] + [0] * pad + [int(v) for v in highest]
+        + [1] * pad + [int(v) for v in logical] + [1] * pad + [int(v) for v in physical],
+        dtype=np.int64,
+    )
+
+
+def real_space_source() -> str:
+    """Device functions ``axis_weights``, ``axis_index`` and ``sample_at``, to be specialised."""
+    return _WEIGHTS_SOURCE + _REAL_SPACE_SOURCE
+
+
 def _kernel(xp, name: str, real: np.dtype, coord: np.dtype):
     key = (name, real.name, coord.name)
     kernel = _KERNELS.get(key)
     if kernel is None:
-        single, single_coord = real == np.float32, coord == np.float32
-        source = (
-            (_WEIGHTS_SOURCE + {"interpolate": _REAL_SPACE_SOURCE, "interpolate_spectrum": _SPECTRUM_SOURCE}[name])
-            .replace("REAL_EPS", "1.1920928955078125e-07" if single else "2.220446049250313e-16")
-            .replace("REAL_SIN", "sinf" if single else "sin")
-            .replace("REAL_COS", "cosf" if single else "cos")
-            .replace("COORD_ROUND", "roundf" if single_coord else "round")
-            .replace("COORD_FLOOR", "floorf" if single_coord else "floor")
-            .replace("REAL", "float" if single else "double")
-            .replace("COORD", "float" if single_coord else "double")
+        source = specialise(
+            _WEIGHTS_SOURCE
+            + {"interpolate": _REAL_SPACE_SOURCE + _REAL_SPACE_KERNEL, "interpolate_spectrum": _SPECTRUM_SOURCE + _SPECTRUM_KERNEL}[name],
+            real, coord,
         )
         kernel = xp.RawKernel(source, name, options=("--fmad=false",))
         _KERNELS[key] = kernel
@@ -402,12 +457,7 @@ def interpolate_spectrum_gpu(
     output = xp.empty(batch_shape + tuple(points), dtype=input.dtype)
     if total == 0:
         return output
-    pad = 3 - n
-    geometry = np.array(
-        [0] * pad + [int(v) for v in lowest] + [0] * pad + [int(v) for v in highest]
-        + [1] * pad + [int(v) for v in logical] + [1] * pad + [int(v) for v in physical],
-        dtype=np.int64,
-    )
+    geometry = spectrum_geometry(lowest, highest, logical, physical)
     flip = 0 if not is_rfft else (1 if flip_per_index else 2)
     threads = 256
     _kernel(xp, "interpolate_spectrum", real, frequency.dtype)(

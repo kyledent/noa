@@ -228,6 +228,12 @@ def _output_arrays(xp, existing, existing_weight, shape, dtype, return_weight, n
     return out, weight
 
 
+def _flat_batch_index(xp, source: tuple[int, ...], destination: tuple[int, ...]):
+    """For every element of the batch ``destination``, the flat index of the element of ``source`` it reads."""
+    index = np.arange(int(np.prod(source, dtype=np.int64)), dtype=np.int64).reshape(source)
+    return xp.asarray(np.broadcast_to(index, destination).copy())
+
+
 # -- geometry -----------------------------------------------------------------------------------
 def _element(matrices, r: int, c: int, trailing: int):
     """Element (r, c) of ``(L.., n, n)`` matrices as ``(L.., 1 * trailing)``."""
@@ -419,6 +425,13 @@ def rasterize_central_slices_3d(
     fx = (xp.arange(slice_physical_width, dtype=xp.int64).astype(ct) / ct(width)).reshape(1, 1, slice_physical_width)
     is_volume_centered = layout.is_xx2xc
     sizes = (grid[0], grid[1])
+
+    if xp is not np:  # one kernel launch; the additions to a voxel are atomic, in no defined order
+        from ._fourier_project_gpu import rasterize_gpu
+
+        rasterize_gpu(xp, layout, slice, slice_weight, rotation, scaling, ews, fy, fx, grid, target, cutoff_sqd,
+                      out, weight_out)
+        return (out, weight_out) if weight_out is not None else out
 
     block = max(1, _BLOCK_ELEMENTS // (height * slice_physical_width))
     for n0 in range(0, count, block):
@@ -649,6 +662,16 @@ def insert_central_slices_3d(
     kx = xp.arange(width, dtype=xp.int64).astype(ct) / ct(target[2])
     ky = ky.reshape(1, height, 1)
     kx = kx.reshape(1, 1, width)
+
+    if xp is not np:  # one kernel launch, the same operations in the same order
+        from ._fourier_project_gpu import insert_gpu
+
+        out, weight_out = insert_gpu(
+            xp, layout, interp, slice, slice_weight, slice_hw, rotation, scaling, ews,
+            _flat_batch_index(xp, slice_batch, batch), kz, ky, kx, fftfreq_sinc, fftfreq_blackman, cutoff_sqd,
+            out, weight_out,
+        )
+        return (out, weight_out) if weight_out is not None else out
 
     block = max(1, _BLOCK_ELEMENTS // (height * width))
     for index in np.ndindex(*batch):
@@ -964,6 +987,21 @@ def insert_and_extract_central_slices_3d(
     v = index2frequency(xp.arange(height, dtype=xp.int64), height, centered=layout.is_xx2xc)
     fy = (v.astype(ct) / ct(height)).reshape(1, height, 1)
     fx = (xp.arange(width, dtype=xp.int64).astype(ct) / ct(logical_width)).reshape(1, 1, width)
+
+    if xp is not np:  # one kernel launch, the same operations in the same order
+        from ._fourier_project_gpu import insert_and_extract_gpu
+
+        w_offsets = w_values = None
+        if window_size > 1:
+            w_offsets = [ct(s - window_size // 2) / volume_z for s in range(window_size)]
+            w_values = [_windowed_sinc_scalar(offset, extract_sinc, extract_blackman) for offset in w_offsets]
+        out, weight_out = insert_and_extract_gpu(
+            xp, layout, interp, input_slice, input_weight, input_hw, input_rotation, input_scaling,
+            output_rotation, output_scaling, ews, _flat_batch_index(xp, input_batch, batch), fy, fx,
+            insert_sinc, insert_blackman, cutoff_sqd, w_offsets, w_values, correct_weights, need_weight,
+            out, weight_out,
+        )
+        return (out, weight_out) if weight_out is not None else out
 
     block = max(1, _BLOCK_ELEMENTS // (height * width))
     for index in np.ndindex(*batch):

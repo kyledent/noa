@@ -161,14 +161,72 @@ def _output_range(output_fftfreq, n_shells: int, ct, default_stop=None):
     return start, span, cutoff
 
 
-def _lerp_and_add(xp, value, fftfreq, valid, start, span, cutoff, n_shells: int,
-                  out_batch: tuple[int, ...], out_index, out_dtype, average: bool):
-    """Bin ``value`` (B.., P..) at the frequencies ``fftfreq`` (broadcastable to it).
+_BIN_SOURCE = r"""
+extern "C" __global__ void lerp_and_add(
+    const REAL* value, const COORD* fftfreq, const bool* valid, const long long* offsets,
+    double* sums, double* weights, long long total, long long points, long long fftfreq_size,
+    int components, int has_valid, COORD start, COORD span, COORD cutoff_low, COORD cutoff_high,
+    long long n_shells)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const COORD f = fftfreq[e % fftfreq_size];
+    const COORD radius = ((f - start) / span) * (COORD)(n_shells - 1);
+    if (!(f >= cutoff_low && f <= cutoff_high && isfinite(radius)) || (has_valid && !valid[e % fftfreq_size]))
+        return;
+    const COORD radius_floor = COORD_FLOOR(radius);
+    const COORD fraction_high = radius - radius_floor;
+    const COORD fraction[2] = {(COORD)1 - fraction_high, fraction_high};
+    const long long low = (long long)radius_floor;
+    for (int s = 0; s < 2; ++s) {
+        const long long shell = low + s;
+        if (shell < 0 || shell > n_shells - 1)
+            continue;
+        const REAL weight = (REAL)fraction[s];  // cast before the product, as in noa
+        const long long index = offsets[e / points] + shell;
+        for (int part = 0; part < components; ++part)
+            atomicAdd(sums + index * components + part, (double)(value[e * components + part] * weight));
+        atomicAdd(weights + index, (double)weight);
+    }
+}
+"""
+_BIN_KERNELS: dict = {}
 
-    ``out_index`` (NumPy, shape B..) is the flat output batch of every input batch. Returns the
-    sums or averages ``(out_batch.., n_shells)`` and the weights.
-    """
-    out_real = real_dtype(out_dtype)
+
+def _bin_gpu(xp, value, fftfreq, valid, offsets, sums, weights, start, span, cutoff, n_shells, out_real):
+    """The two bincounts of :func:`_lerp_and_add` as one kernel: every element adds its two
+    contributions to ``sums`` and ``weights`` (double precision) with atomic additions."""
+    ct = np.dtype(fftfreq.dtype)
+    key = (np.dtype(out_real).name, ct.name)
+    kernel = _BIN_KERNELS.get(key)
+    if kernel is None:
+        c = {"float32": "float", "float64": "double"}
+        source = (_BIN_SOURCE.replace("COORD_FLOOR", "floorf" if ct == np.float32 else "floor")
+                  .replace("REAL", c[np.dtype(out_real).name]).replace("COORD", c[ct.name]))
+        kernel = _BIN_KERNELS[key] = xp.RawKernel(source, "lerp_and_add", options=("--fmad=false",))
+    # The frequencies either repeat over the leading (batch) axes of the values or are given for each.
+    trailing = tuple(fftfreq.shape) == tuple(value.shape[value.ndim - fftfreq.ndim:]) if fftfreq.ndim else False
+    if not trailing:
+        fftfreq = xp.broadcast_to(fftfreq, value.shape)
+    if valid is not None:
+        valid = xp.ascontiguousarray(xp.broadcast_to(valid, fftfreq.shape), dtype=xp.bool_)
+    fftfreq = xp.ascontiguousarray(fftfreq)
+    total = int(value.size)
+    points = total // int(offsets.size)
+    threads = 256
+    kernel(
+        ((total + threads - 1) // threads,), (threads,),
+        (xp.ascontiguousarray(value), fftfreq, fftfreq if valid is None else valid,
+         xp.ascontiguousarray(offsets, dtype=xp.int64).reshape(-1), sums, weights,
+         np.int64(total), np.int64(points), np.int64(fftfreq.size),
+         np.int32(2 if value.dtype.kind == "c" else 1), np.int32(valid is not None),
+         ct.type(start), ct.type(span), ct.type(cutoff[0]), ct.type(cutoff[1]), np.int64(n_shells)),
+    )
+
+
+def _bin(xp, value, fftfreq, valid, start, span, cutoff, n_shells: int, out_index, out_real, sums, weights):
+    """Add to ``sums`` and ``weights`` the two contributions of every element (array expressions)."""
     ct = fftfreq.dtype.type
     max_shell = n_shells - 1
     n_point_axes = value.ndim - out_index.ndim
@@ -190,11 +248,8 @@ def _lerp_and_add(xp, value, fftfreq, valid, start, span, cutoff, n_shells: int,
     shell_low = xp.where(keep, radius_floor, ct(0)).astype(xp.int64)
     shell_high = shell_low + 1
 
-    n_out = int(np.prod(out_batch, dtype=np.int64))
     offsets = xp.asarray(out_index.reshape(out_index.shape + (1,) * n_point_axes) * n_shells)
-    size = n_out * n_shells
-    sums = xp.zeros(size, dtype=np.complex128 if out_dtype.kind == "c" else np.float64)
-    weights = xp.zeros(size, dtype=np.float64)
+    size = int(sums.size)
 
     for shell, fraction in ((shell_low, fraction_low), (shell_high, fraction_high)):
         inside = keep & (shell >= 0) & (shell <= max_shell)
@@ -209,6 +264,27 @@ def _lerp_and_add(xp, value, fftfreq, valid, start, span, cutoff, n_shells: int,
             sums += xp.bincount(index, weights=contribution, minlength=size)
         weights += xp.bincount(
             index, weights=xp.broadcast_to(weight, value.shape).ravel(), minlength=size)
+
+
+def _lerp_and_add(xp, value, fftfreq, valid, start, span, cutoff, n_shells: int,
+                  out_batch: tuple[int, ...], out_index, out_dtype, average: bool):
+    """Bin ``value`` (B.., P..) at the frequencies ``fftfreq`` (broadcastable to it).
+
+    ``out_index`` (NumPy, shape B..) is the flat output batch of every input batch. Returns the
+    sums or averages ``(out_batch.., n_shells)`` and the weights.
+    """
+    out_real = real_dtype(out_dtype)
+    n_out = int(np.prod(out_batch, dtype=np.int64))
+    size = n_out * n_shells
+    sums = xp.zeros(size, dtype=np.complex128 if out_dtype.kind == "c" else np.float64)
+    weights = xp.zeros(size, dtype=np.float64)
+
+    if xp is not np and value.size:  # one kernel launch in place of the four bincounts
+        _bin_gpu(xp, value.astype(out_dtype, copy=False), fftfreq, valid,
+                 xp.asarray(out_index.reshape(-1) * n_shells), sums, weights, start, span, cutoff, n_shells,
+                 out_real)
+    else:
+        _bin(xp, value, fftfreq, valid, start, span, cutoff, n_shells, out_index, out_real, sums, weights)
 
     shape = tuple(out_batch) + (n_shells,)
     output = sums.astype(out_dtype).reshape(shape)

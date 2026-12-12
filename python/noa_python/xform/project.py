@@ -120,6 +120,22 @@ def _check_broadcast(in_batch, out_batch) -> None:
         )
 
 
+def _flat_batch_index(in_batch, out_batch) -> np.ndarray:
+    """For every element of ``out_batch``, the flat index of the element of ``in_batch`` it reads
+    (axes of size 1 broadcast)."""
+    index = np.arange(int(np.prod(in_batch, dtype=np.int64)), dtype=np.int64).reshape(in_batch)
+    return np.broadcast_to(index, out_batch).copy()  # a copy keeps a 0-d shape; ascontiguousarray does not
+
+
+def _backward_rows(m, rows, single: bool, n_images: int):
+    """The y and x rows of the backward matrices as ``(Bm, N, 2, 4)`` (``Bm`` is 1 for one matrix)."""
+    xp = array_namespace(m)
+    selected = m[..., list(rows), :]
+    if single:
+        return xp.ascontiguousarray(xp.broadcast_to(selected, (1, n_images, 2, 4)))
+    return xp.ascontiguousarray(selected).reshape(-1, n_images, 2, 4)
+
+
 def forward_projection_window_size(volume_shape: Sequence[int], projection_matrix) -> int:
     """Size of the projection window of the forward projections (noa ``forward_projection_window_size``).
 
@@ -220,6 +236,16 @@ def backward_project_3d(
         # (Project.hpp, BackwardProject::operator()): it would read beyond the array.
         raise NotImplementedError(
             "an array of backward matrices with input batch axes broadcast to the output is not supported"
+        )
+
+    if xp is not np:  # one kernel launch, the same operations in the same order
+        from ._project_gpu import backward_project_gpu
+
+        image_batch = _flat_batch_index(in_batch, out_batch)
+        matrix_index = np.zeros(out_batch, dtype=np.int64) if single else image_batch
+        return backward_project_gpu(
+            xp, input_images, _backward_rows(m, rows, single, n_images), xp.asarray(image_batch),
+            xp.asarray(matrix_index), volume_shape, interp, output_volume if add_to_output else None,
         )
 
     coord = m.dtype
@@ -389,6 +415,15 @@ def forward_project_3d(
         xp, projection_matrices, in_batch, add_to_output, output_images, image_shape, input_volume.dtype
     )
     step = max(1, _BLOCK_POINTS // (image_shape[0] * image_shape[1]))
+    if xp is not np:  # one kernel launch, the same operations in the same order
+        from ._project_gpu import forward_project_gpu, ray_parameters
+
+        rays = np.stack([ray_parameters(host[index], volume_shape) for index in np.ndindex(*lead)])
+        existing = output_images if add_to_output else xp.zeros(lead + image_shape, dtype=input_volume.dtype)
+        volume_batch = _flat_batch_index(in_batch + (1,), lead)
+        return forward_project_gpu(
+            xp, input_volume, rays, xp.asarray(volume_batch), image_shape, interp, size, radius, step, existing,
+        )
     output = output_images.copy() if add_to_output else xp.zeros(lead + image_shape, dtype=input_volume.dtype)
     for index in np.ndindex(*lead):
         rays = _Rays(xp, host[index], volume_shape, image_shape)
@@ -496,6 +531,18 @@ def backward_and_forward_project_3d(
     sizes = [t(s) for s in volume_shape]
     one = t(1)
     step = max(1, _BLOCK_POINTS // (image_shape[0] * image_shape[1]))
+    if xp is not np:  # one kernel launch, the same operations in the same order
+        from ._project_gpu import backward_and_forward_project_gpu, ray_parameters
+
+        rays = np.stack([ray_parameters(forward[index], volume_shape) for index in np.ndindex(*lead)])
+        existing = output_images if add_to_output else xp.zeros(lead + image_shape, dtype=input_images.dtype)
+        image_batch = _flat_batch_index(in_batch + (1,), lead)
+        matrix_index = np.zeros(lead, dtype=np.int64) if backward_single else image_batch
+        return backward_and_forward_project_gpu(
+            xp, input_images, _backward_rows(backward, rows, backward_single, n_inputs), rays,
+            xp.asarray(image_batch), xp.asarray(matrix_index), volume_shape, image_shape, interp, size, radius,
+            step, existing,
+        )
     output = output_images.copy() if add_to_output else xp.zeros(lead + image_shape, dtype=input_images.dtype)
     for index in np.ndindex(*lead):
         rays = _Rays(xp, forward[index], volume_shape, image_shape)
