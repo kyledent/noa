@@ -89,12 +89,97 @@ def _output_batch(input_batch: tuple, filter_batches: list) -> tuple:
     return output_batch
 
 
+_GPU_SOURCE = r"""
+__device__ inline long long reflect(long long index, long long size)
+{
+    if (size == 1)
+        return 0;
+    const long long period = 2 * size - 2;
+    const long long i = (index < 0 ? -index : index) % period;
+    return i >= size ? period - i : i;
+}
+
+// One thread per output element; the terms are added in row-major order of the filter, from zero.
+// sizes and filter sizes: the three sizes of the convolved axes, right-aligned (1 for a missing axis).
+extern "C" __global__ void convolve(
+    const T* input, const T* filter, T* output, const long long* input_batch, const long long* filter_batch,
+    long long total, int reflected, long long size0, long long size1, long long size2,
+    long long filter0, long long filter1, long long filter2)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long sizes[3] = {size0, size1, size2};
+    const long long taps[3] = {filter0, filter1, filter2};
+    const long long elements = size0 * size1 * size2;
+    const long long b = e / elements;
+    const long long p = e % elements;
+    const long long at[3] = {p / (size1 * size2), (p / size2) % size1, p % size2};
+    const T* data = input + input_batch[b] * elements;
+    const T* weights = filter + filter_batch[b] * filter0 * filter1 * filter2;
+    T sum = (T)0;
+    long long index[3];
+    for (long long a = 0; a < filter0; ++a) {
+        for (long long c = 0; c < filter1; ++c) {
+            for (long long d = 0; d < filter2; ++d) {
+                const long long w[3] = {a, c, d};
+                bool inside = true;
+                for (int j = 0; j < 3; ++j) {
+                    index[j] = at[j] - taps[j] / 2 + w[j];
+                    if (reflected)
+                        index[j] = reflect(index[j], sizes[j]);
+                    else
+                        inside = inside && index[j] >= 0 && index[j] < sizes[j];
+                }
+                if (inside)  // with zeros beyond the border the term is skipped, not added as a zero
+                    sum = sum + data[(index[0] * size1 + index[1]) * size2 + index[2]]
+                              * weights[(a * filter1 + c) * filter2 + d];
+            }
+        }
+    }
+    output[e] = sum;
+}
+"""
+_GPU_KERNELS: dict = {}
+
+
+def _accumulate_gpu(xp, x, flt, rank: int, border: Border, output_batch: tuple):
+    """:func:`_accumulate` as one kernel launch, for a float32 or float64 filter: the same terms in
+    the same order, without fused multiply-add."""
+    name = flt.dtype.name
+    kernel = _GPU_KERNELS.get(name)
+    if kernel is None:
+        source = f"typedef {'float' if name == 'float32' else 'double'} T;\n" + _GPU_SOURCE
+        kernel = _GPU_KERNELS[name] = xp.RawKernel(source, "convolve", options=("--fmad=false",))
+    nb = x.ndim - rank
+    ranked = tuple(int(n) for n in x.shape[nb:])
+    sizes = (1,) * (3 - rank) + ranked
+    taps = (1,) * (3 - rank) + tuple(int(k) for k in flt.shape[flt.ndim - rank:])
+
+    def batch_index(batch):
+        index = np.arange(int(np.prod(batch, dtype=np.int64)), dtype=np.int64).reshape(batch)
+        return xp.asarray(np.broadcast_to(index, output_batch).copy().reshape(-1))
+
+    output = xp.empty(tuple(output_batch) + ranked, dtype=flt.dtype)
+    total = int(output.size)
+    threads = 256
+    kernel(((total + threads - 1) // threads,), (threads,),
+           (xp.ascontiguousarray(x, dtype=flt.dtype), xp.ascontiguousarray(flt), output,
+            batch_index(tuple(x.shape[:nb])), batch_index(tuple(flt.shape[: flt.ndim - rank])),
+            np.int64(total), np.int32(border is Border.REFLECT),
+            np.int64(sizes[0]), np.int64(sizes[1]), np.int64(sizes[2]),
+            np.int64(taps[0]), np.int64(taps[1]), np.int64(taps[2])))
+    return output
+
+
 def _accumulate(xp, x, flt, rank: int, border: Border, output_batch: tuple):
     """``sum_w x[i - halo + w] * flt[w]`` over the last ``rank`` axes, in the dtype of ``flt``.
 
     ``flt`` has ``rank`` axes, or the output batch axes and then ``rank`` axes. The terms are
     added one kernel element at a time, in row-major order of the kernel, as noa's loops do.
     """
+    if xp is not np and flt.dtype in (np.float32, np.float64) and x.size and flt.size:
+        return _accumulate_gpu(xp, x, flt, rank, border, output_batch)
     nb = x.ndim - rank
     ranked = x.shape[nb:]
     sizes = flt.shape[flt.ndim - rank:]

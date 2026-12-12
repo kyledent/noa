@@ -31,7 +31,9 @@ What noa computes, and so what this module computes:
 noa has a CPU path (selection in a scratch buffer per thread) and a GPU path (an exchange sort
 in shared memory, compiled for windows up to 21, 11 and 5 elements per axis at rank 1, 2 and 3,
 and an error above). Both select the same element, so one implementation stands for both here,
-and the GPU limits on the window do not apply.
+and the GPU limits on the window do not apply. On a GPU, windows of up to 125 elements are
+selected by a kernel (one thread per output element, the window in a local buffer); larger ones,
+and float16, go through the same array expressions as on the CPU. The result is the same.
 
 Memory: the windows are materialised for a block of output elements at a time, at most
 ``_CHUNK_ELEMENTS`` window elements per block (or one line/plane of the output, whichever is
@@ -99,6 +101,114 @@ def _chunk_steps(n_lead: int, n_first: int, per_cell: int, budget: int) -> tuple
     return 1, cells
 
 
+_GPU_SOURCE = r"""
+// NaN sorts last, as in the backend's partition.
+__device__ inline bool before(T a, T b)
+{
+    return a < b || (b != b && a == a);
+}
+
+__device__ inline long long reflect(long long index, long long size)
+{
+    if (size == 1)
+        return 0;
+    const long long period = 2 * size - 2;
+    const long long i = (index < 0 ? -index : index) % period;
+    return i >= size ? period - i : i;
+}
+
+// One thread per output element: the window is loaded in a local buffer and the element of rank
+// N_WINDOW / 2 is selected in place. sizes: the three sizes of the filtered axes, right-aligned.
+extern "C" __global__ void median_filter(
+    const T* input, T* output, long long total, int reflected, long long size0, long long size1, long long size2)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long sizes[3] = {size0, size1, size2};
+    const long long elements = size0 * size1 * size2;
+    const long long base = (e / elements) * elements;
+    const long long p = e % elements;
+    const long long at[3] = {p / (size1 * size2), (p / size2) % size1, p % size2};
+    const int span[3] = {RANK > 2 ? WINDOW : 1, RANK > 1 ? WINDOW : 1, WINDOW};
+
+    T v[N_WINDOW];
+    int n = 0;
+    for (int a = 0; a < span[0]; ++a) {
+        for (int b = 0; b < span[1]; ++b) {
+            for (int c = 0; c < span[2]; ++c) {
+                const int offset[3] = {a, b, c};
+                long long linear = 0;
+                bool inside = true;
+                for (int j = 0; j < 3; ++j) {
+                    long long index = at[j] + (span[j] > 1 ? offset[j] - WINDOW / 2 : 0);
+                    if (reflected)
+                        index = reflect(index, sizes[j]);
+                    else
+                        inside = inside && index >= 0 && index < sizes[j];
+                    linear = linear * sizes[j] + index;
+                }
+                v[n++] = inside ? input[base + linear] : (T)0;
+            }
+        }
+    }
+
+    const int k = N_WINDOW / 2;
+    int low = 0, high = N_WINDOW - 1;
+    while (low < high) {
+        const T pivot = v[k];
+        int i = low, j = high;
+        do {
+            while (before(v[i], pivot))
+                ++i;
+            while (before(pivot, v[j]))
+                --j;
+            if (i <= j) {
+                const T swapped = v[i];
+                v[i] = v[j];
+                v[j] = swapped;
+                ++i;
+                --j;
+            }
+        } while (i <= j);
+        if (j < k)
+            low = i;
+        if (k < i)
+            high = j;
+    }
+    output[e] = v[k];
+}
+"""
+_GPU_TYPES = {
+    "int8": "signed char", "uint8": "unsigned char", "int16": "short", "uint16": "unsigned short",
+    "int32": "int", "uint32": "unsigned int", "int64": "long long", "uint64": "unsigned long long",
+    "float32": "float", "float64": "double",
+}
+#: Largest window, in elements, of the GPU kernel (its buffer is on the stack of the thread). It is
+#: noa's limit at rank 3 (5 x 5 x 5); larger windows go through the array expressions.
+_GPU_MAX_WINDOW = 125
+_GPU_KERNELS: dict = {}
+
+
+def _median_filter_gpu(xp, input, rank: int, window: int, border: Border):
+    key = (input.dtype.name, rank, window)
+    kernel = _GPU_KERNELS.get(key)
+    if kernel is None:
+        source = f"typedef {_GPU_TYPES[input.dtype.name]} T;\n" + (
+            _GPU_SOURCE.replace("N_WINDOW", str(window**rank)).replace("WINDOW", str(window))
+            .replace("RANK", str(rank)))
+        kernel = _GPU_KERNELS[key] = xp.RawKernel(source, "median_filter")
+    data = xp.ascontiguousarray(input)
+    output = xp.empty(input.shape, dtype=input.dtype)
+    sizes = (1,) * (3 - rank) + tuple(int(s) for s in input.shape[input.ndim - rank:])
+    total = int(input.size)
+    threads = 128
+    kernel(((total + threads - 1) // threads,), (threads,),
+           (data, output, np.int64(total), np.int32(border is Border.REFLECT),
+            np.int64(sizes[0]), np.int64(sizes[1]), np.int64(sizes[2])))
+    return output
+
+
 def median_filter(input, window_size: int, *, rank: int | None = None, border: Border | str = Border.REFLECT):
     """1-D, 2-D or 3-D median filter (noa ``median_filter<RANK>``).
 
@@ -142,6 +252,9 @@ def median_filter(input, window_size: int, *, rank: int | None = None, border: B
         raise NotImplementedError(
             f"The border mode should be {Border.ZERO!r} or {Border.REFLECT!r}, but got {border!r}"
         )
+
+    if xp is not np and input.dtype.name in _GPU_TYPES and window**rank <= _GPU_MAX_WINDOW:
+        return _median_filter_gpu(xp, input, rank, window, border)
 
     nb = input.ndim - rank
     ranked = tuple(input.shape[nb:])

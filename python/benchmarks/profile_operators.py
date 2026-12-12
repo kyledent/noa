@@ -92,7 +92,7 @@ def build_cases(xp, scale: float):
     @case("fft.r2c 3d", n3 ** 3)
     def _():
         x = real((n3, n3, n3))
-        return lambda: fft.r2c(x)
+        return lambda: fft.r2c(x, rank=3)
 
     @case("fft.r2c 2d x8", 8 * n2 * n2)
     def _():
@@ -102,7 +102,7 @@ def build_cases(xp, scale: float):
     @case("fft.remap h2hc 3d", n3 ** 3 // 2)
     def _():
         x = half((n3, n3, n3))
-        return lambda: fft.remap("h2hc", x, (n3, n3, n3))
+        return lambda: fft.remap("h2hc", x, (n3, n3, n3), rank=3)
 
     # -- real-space interpolation ----------------------------------------------------------------
     for interp in ("linear", "cubic", "lanczos8"):
@@ -192,6 +192,33 @@ def build_cases(xp, scale: float):
         window = max(nx.forward_projection_window_size((depth, np_, np_), m_host[i]) for i in (0, n_tilt // 2))
         m = xp.asarray(m_host)
         return lambda: nx.forward_project_3d(volume, m, window)
+
+    for interp in ("linear", "linear_fast"):
+        @case(f"xform.forward_project_3d Texture {interp}", n_tilt * depth * np_ * np_)
+        def _(interp=interp):
+            texture = nx.Texture(real((depth, np_, np_)), interp, rank=3)
+            angles = np.deg2rad(np.linspace(-60, 60, n_tilt))
+            rotation = np.zeros((n_tilt, 3, 3))
+            rotation[:, 1, 1] = 1
+            rotation[:, 0, 0] = np.cos(angles)
+            rotation[:, 0, 2] = np.sin(angles)
+            rotation[:, 2, 0] = -np.sin(angles)
+            rotation[:, 2, 2] = np.cos(angles)
+            m_host = _affine_about_centre(rotation, (depth, np_, np_))
+            window = max(nx.forward_projection_window_size((depth, np_, np_), m_host[i]) for i in (0, n_tilt // 2))
+            m = xp.asarray(m_host)
+            return lambda: nx.forward_project_3d(texture, m, window)
+
+        @case(f"xform.cartesian2polar Texture {interp} x8", 8 * (n2 // 2) * n2)
+        def _(interp=interp):
+            texture = nx.Texture(real((8, n2, n2)), interp, rank=2)
+            return lambda: nx.cartesian2polar(texture, (n2 // 2, n2), (n2 / 2, n2 / 2))
+
+        @case(f"xform.transform_spectrum_2d Texture {interp} x8", 8 * n2 * (n2 // 2))
+        def _(interp=interp):
+            texture = nx.Texture(half((8, n2, n2)), interp, rank=2)
+            m = xp.asarray(_rotation_2d(np.linspace(0.1, 1.0, 8)))
+            return lambda: nx.transform_spectrum_2d("hc2hc", texture, (8, n2, n2), m)
 
     # -- spectra ---------------------------------------------------------------------------------
     @case("xform.transform_spectrum_2d hc2hc linear x8", 8 * n2 * (n2 // 2))
@@ -288,7 +315,7 @@ def build_cases(xp, scale: float):
     @case("signal.fsc_isotropic 3d", n3 ** 3 // 2)
     def _():
         a, b = half((n3, n3, n3)), half((n3, n3, n3))
-        return lambda: signal.fsc_isotropic("h2h", a, b, (n3, n3, n3))
+        return lambda: signal.fsc_isotropic("h2h", a, b, (n3, n3, n3), rank=3)
 
     @case("signal.lowpass_2d h2h x8", 8 * n2 * (n2 // 2))
     def _():
