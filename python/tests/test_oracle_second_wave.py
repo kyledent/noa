@@ -10,8 +10,8 @@ import math
 
 import numpy as np
 import pytest
-from conftest import to_np
-from oracle import requires_oracle, run_oracle
+from conftest import _CUPY, to_np
+from oracle import oracle_device, requires_oracle, run_oracle
 
 from noa_python import fft as nf
 from noa_python import signal as ns
@@ -144,6 +144,41 @@ def test_transform_spectrum_matches_noa(xp, tmp_path, rng, rank, with_shift, int
         rank=rank, interp=interp, fftfreq_cutoff=0.45,
     )
     assert_close(to_np(got), expected, 1e-4 * abs(hc).max())
+
+
+@pytest.mark.parametrize("interp", ["nearest_fast", "linear_fast", "cubic_bspline_fast"])
+@pytest.mark.parametrize("rank", [2, 3])
+def test_transform_spectrum_of_a_texture_matches_noa(tmp_path, rng, rank, interp):
+    """Both sides read the centred half spectrum through the texture hardware of the same device."""
+    if oracle_device() != "gpu" or _CUPY is None:
+        pytest.skip("needs noa on a GPU (NOA_ORACLE_DEVICE=gpu) and CuPy")
+    shape = (1, 1, 64, 64) if rank == 2 else (1, 64, 64, 64)
+    logical = shape[4 - rank:]
+    x = blobs(rng, logical)
+    hc = to_np(nf.remap("h2hc", nf.r2c(x, rank=rank), logical, rank=rank))
+    rotation = nx.rotate(math.radians(-27.0)) if rank == 2 else nx.euler2matrix(np.radians([20.0, 35.0, -50.0]), axes="zyz")
+    inverse = np.linalg.inv(rotation).astype(np.float32)
+    (expected,), _ = run_oracle(
+        tmp_path, "xform.transform_spectrum", [hc.reshape(nf.rfft_shape(shape))], [nf.rfft_shape(shape)],
+        shape=shape, matrix=[float(v) for v in inverse.ravel()], interp=interp, fftfreq_cutoff=0.45, texture=True,
+    )
+    expected = expected.reshape(hc.shape)
+    texture = nx.Texture(_CUPY.asarray(hc), interp, rank=rank, border="zero", prefilter=False)
+    assert texture.is_hardware
+    got = to_np(nx.transform_spectrum.transform_spectrum(
+        "hc2h", texture, logical, inverse, rank=rank, fftfreq_cutoff=0.45))
+    diff = abs(got - expected)
+    scale = abs(hc).max()
+    # As for the real-space textures: a coordinate may differ by a rounding, and where that crosses
+    # a step of the 8-bit lerp fraction (or a half, for nearest) the two differ by a step.
+    assert (diff > 1e-4 * scale).mean() < 0.02
+    if interp != "nearest_fast":
+        assert diff.max() <= rank * 2 * scale / 256
+    # Control: the plain method on the array is not what the hardware returns.
+    plain = to_np(nx.transform_spectrum.transform_spectrum(
+        "hc2h", _CUPY.asarray(hc), logical, inverse, rank=rank, interp=interp.replace("_fast", ""), fftfreq_cutoff=0.45))
+    if interp != "nearest_fast":
+        assert abs(plain - expected).mean() > abs(got - expected).mean()
 
 
 @pytest.mark.parametrize("interp", ["linear", "cubic"])

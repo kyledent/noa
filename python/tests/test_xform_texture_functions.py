@@ -387,3 +387,33 @@ def test_slices_as_a_hardware_texture_are_refused(rng):
     rotation = _CUPY.asarray(np.broadcast_to(np.eye(3, dtype=np.float32), (4, 3, 3)).copy())
     with pytest.raises(NotImplementedError, match="hardware"):
         fp.insert_central_slices_3d("hc2hc", texture, None, (4, 12, 14), (10, 12, 13), None, rotation)
+
+
+@pytest.mark.parametrize("interp", ["nearest", "linear", "cubic", "cubic_bspline", "lanczos4"])
+@pytest.mark.parametrize("rank", [2, 3])
+def test_transform_spectrum_of_a_software_texture_is_the_plain_method(xp, rng, rank, interp):
+    from noa_python import fft as nf
+    from noa_python.xform.transform_spectrum import transform_spectrum
+
+    logical = (32, 36) if rank == 2 else (16, 18, 20)
+    spectrum = xp.asarray(to_np(nf.remap("h2hc", nf.r2c(rng.normal(size=logical).astype(np.float32), rank=rank), logical, rank=rank)))
+    rotation = nx.rotate(math.radians(31.0)) if rank == 2 else nx.euler2matrix(np.radians([20.0, 35.0, -50.0]), axes="zyz")
+    texture = nx.Texture(spectrum, interp, rank=rank, border="zero", prefilter=False)
+    assert not texture.is_hardware
+    # The method given with a texture is ignored: the texture's is used.
+    got = transform_spectrum("hc2h", texture, logical, rotation, rank=rank, interp="nearest")
+    expected = transform_spectrum("hc2h", spectrum, logical, rotation, rank=rank, interp=interp)
+    np.testing.assert_array_equal(to_np(got), to_np(expected))
+
+
+def test_transform_spectrum_refuses_a_texture_of_another_border_or_rank(xp, rng):
+    from noa_python.xform.transform_spectrum import transform_spectrum
+
+    spectrum = xp.asarray((rng.normal(size=(32, 17)) + 1j * rng.normal(size=(32, 17))).astype(np.complex64))
+    rotation = nx.rotate(0.3)
+    with pytest.raises(ValueError, match="border"):
+        transform_spectrum("hc2h", nx.Texture(spectrum, "linear", rank=2, border="clamp", prefilter=False),
+                           (32, 32), rotation, rank=2)
+    with pytest.raises(ValueError, match="2-D texture"):
+        transform_spectrum("hc2h", nx.Texture(spectrum, "linear", rank=2, border="zero", prefilter=False),
+                           (32, 32), np.eye(3), rank=3)

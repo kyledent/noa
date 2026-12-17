@@ -591,6 +591,27 @@ namespace {
             .fftfreq_cutoff = f64_or(call, "fftfreq_cutoff", 0.5),
         };
         const auto input = call.read<c32>(0, shape.rfft());
+        // "texture": true wraps the input in a noa Texture with the interp of the call and a zero border
+        // (not prefiltered), so that the spectrum is read as noa reads a texture.
+        if (call.spec["texture"] and call.spec["texture"].as<bool>()) {
+            const auto texture_options = nx::TextureCTorOptions<c32>{.border = noa::Border::ZERO, .prefilter = false};
+            execute_on(call, input, [&](const auto& x) {
+                auto output = call.out<c32>(shape.rfft());
+                if (values.size() == 4) {
+                    const auto texture = nx::Texture<2, c32, 4>(Array<c32, 4>(x), x.device(), options.interp, texture_options);
+                    const auto matrix = Mat<f32, 2, 2>::from_pointer(values.data());
+                    nx::transform_spectrum_2d<"hc2h">(texture, output, shape, matrix, noa::Empty{}, options);
+                } else if (values.size() == 9) {
+                    const auto texture = nx::Texture<3, c32, 4>(Array<c32, 4>(x), x.device(), options.interp, texture_options);
+                    const auto matrix = Mat<f32, 3, 3>::from_pointer(values.data());
+                    nx::transform_spectrum_3d<"hc2h">(texture, output, shape, matrix, noa::Empty{}, options);
+                } else {
+                    throw std::runtime_error("xform.transform_spectrum: the matrix should have 4 (2x2) or 9 (3x3) values");
+                }
+                return output;
+            });
+            return;
+        }
         execute_on(call, input, [&](const auto& x) {
             auto output = call.out<c32>(shape.rfft());
             if (values.size() == 4) {

@@ -34,8 +34,12 @@ Precision, as in noa: the dtype of the matrices (float32, or else float64) is th
 the frequencies and of the phase before it is cast to the precision of the data; the weights
 and the sum are computed in the precision of the data.
 
-Not ported: quaternions as rotations, textures as input, and the real output of a complex input
-(the power spectrum: take ``abs(output) ** 2``).
+A ``Texture`` as input is read with its own method (``interp`` is then ignored, as in noa) and
+must have a ZERO border; a hardware texture is read as noa reads one, see
+``Texture.interpolate_spectrum``.
+
+Not ported: quaternions as rotations, and the real output of a complex input (the power spectrum:
+take ``abs(output) ** 2``).
 """
 from __future__ import annotations
 
@@ -154,7 +158,7 @@ def transform_spectrum(
     input:
         Spectra ``(Bi.., H, Wi)`` (``rank=2``) or ``(Bi.., D, H, Wi)`` (``rank=3``) in the input
         layout; complex64/128, or float32/64 (e.g. power spectra). It has as many axes as
-        ``shape``; a batch axis of size 1 is broadcast.
+        ``shape``; a batch axis of size 1 is broadcast. Or a ``Texture`` holding them.
     shape:
         Logical shape of the input and of the output (the shape of the real-space arrays),
         batch axes of the output included: ``(Bo.., [D,] H, W)``.
@@ -188,7 +192,14 @@ def transform_spectrum(
         raise ValueError(f"rank should be 2 or 3, but got {rank}")
     layout = Layout.parse(layout)
     xp = array_namespace(input)
-    interp = Interp.parse(interp)
+    is_texture = getattr(input, "_is_texture", False)
+    if is_texture:
+        if input.rank != rank:
+            raise ValueError(f"a {input.rank}-D texture cannot be the input of a {rank}-D transform")
+        input.require_zero_border()
+        interp = input.interp
+    else:
+        interp = Interp.parse(interp)
     shape = tuple(int(s) for s in shape)
     if len(shape) < rank or any(s <= 0 for s in shape):
         raise ValueError(f"shape should have {rank} or more positive entries, but got {shape}")
