@@ -59,3 +59,17 @@ def test_control_the_comparison_sees_a_shift_of_a_thousandth_of_a_pixel(rng):
     other = signal.phase_shift_2d("h2h", _CUPY.asarray(x), (2, 20, 21), np.array([1.501, -2.25], dtype=np.float32))
     with pytest.raises(AssertionError):
         close(other, reference)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_shift_of_half_the_size_is_exact_on_the_device(rng, layout, dtype):
+    """The factor is +1 or -1, so the kernel and the NumPy expressions agree to the bit."""
+    for shape, rank in CASES:
+        x = spectrum(rng, shape, rank, layout, dtype)
+        for sign in (1.0, -1.0):
+            shifts = [sign * n / 2 for n in shape[len(shape) - rank:]]
+            on_cpu = signal.phase_shift(layout, x, shape, shifts)
+            on_gpu = signal.phase_shift(layout, _CUPY.asarray(x), shape, shifts)
+            assert on_gpu.dtype == on_cpu.dtype
+            np.testing.assert_array_equal(to_np(on_gpu), on_cpu)

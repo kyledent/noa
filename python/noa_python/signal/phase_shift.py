@@ -62,7 +62,7 @@ _GPU_SOURCE = r"""
 // scaled: 2 pi times the shifts, `rank` values per batch (or one set for all, single_shift).
 extern "C" __global__ void phase_shift(
     const REAL* input, REAL* output, const COORD* scaled, long long total, int rank, int single_shift,
-    int is_rfft, int centered, COORD cutoff_sqd,
+    int is_rfft, int centered, int half_shift, COORD cutoff_sqd,
     long long size0, long long size1, long long size2, long long physical0, long long physical1, long long physical2)
 {
     const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
@@ -75,6 +75,21 @@ extern "C" __global__ void phase_shift(
     const long long index[3] = {p / (physical1 * physical2), (p / physical2) % physical1, p % physical2};
     const COORD* shift = scaled + (single_shift ? 0 : (e / elements) * rank);
 
+    if (half_shift) {  // a shift of half the size along every axis: exp(-i pi k) = +-1, exactly
+        long long parity = 0;
+        for (int i = 0; i < rank; ++i) {
+            const int j = 3 - rank + i;
+            const long long n = sizes[j];
+            long long k = index[j];
+            if (!(is_rfft && j == 2))
+                k = centered ? k - n / 2 : (k < (n + 1) / 2 ? k : k - n);
+            parity += k < 0 ? -k : k;
+        }
+        const REAL sign = parity % 2 ? (REAL)-1 : (REAL)1;
+        output[2 * e] = input[2 * e] * sign;
+        output[2 * e + 1] = input[2 * e + 1] * sign;
+        return;
+    }
     COORD phase = (COORD)0, fftfreq_sqd = (COORD)0;
     for (int i = 0; i < rank; ++i) {
         const int j = 3 - rank + i;
@@ -100,7 +115,7 @@ _GPU_KERNELS: dict = {}
 
 
 def _phase_shift_gpu(xp, x, scaled, single_shift: bool, rank: int, ranked_shape, is_rfft: bool, centered: bool,
-                     cutoff_sqd, rdtype, ct):
+                     cutoff_sqd, rdtype, ct, half_shift: bool = False):
     """The general case as one kernel launch: ``x`` times the phase factors, in the input layout."""
     key = (np.dtype(rdtype).name, np.dtype(ct).name)
     kernel = _GPU_KERNELS.get(key)
@@ -119,7 +134,8 @@ def _phase_shift_gpu(xp, x, scaled, single_shift: bool, rank: int, ranked_shape,
     threads = 256
     kernel(((total + threads - 1) // threads,), (threads,),
            (data, output, xp.ascontiguousarray(scaled, dtype=ct).reshape(-1), np.int64(total), np.int32(rank),
-            np.int32(single_shift), np.int32(is_rfft), np.int32(centered), np.dtype(ct).type(cutoff_sqd),
+            np.int32(single_shift), np.int32(is_rfft), np.int32(centered), np.int32(half_shift),
+            np.dtype(ct).type(cutoff_sqd),
             np.int64(sizes[0]), np.int64(sizes[1]), np.int64(sizes[2]),
             np.int64(physical[0]), np.int64(physical[1]), np.int64(physical[2])))
     return output
@@ -251,6 +267,10 @@ def phase_shift(
         # A shift of half the size: exp(-i pi k) = +-1, exactly.
         if float(fftfreq_cutoff) >= np.sqrt(0.5):
             if all(_allclose(abs(s), ct(n) / ct(2)) for s, n in zip(vector, ranked_shape)):
+                if x is not None and xp is not np:  # one launch, and no second copy
+                    out = _phase_shift_gpu(xp, x, xp.zeros(rank, dtype=ct), True, rank, ranked_shape, is_rfft,
+                                           layout.is_xc2xx, ct(0), rdtype, ct, half_shift=True)
+                    return out if layout.is_xc2xx == layout.is_xx2xc else finish(out)
                 sign = None
                 for k in frequency:
                     k_sign = 1 - 2 * (abs(k) % 2)

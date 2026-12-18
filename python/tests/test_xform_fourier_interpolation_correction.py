@@ -177,3 +177,31 @@ def test_response_is_the_transform_of_the_kernel(xp, name, n):
         xp.ones((n,), dtype=np.float64), interp=other, rank=1, center=(centre,)
     )
     assert abs(1 / to_np(wrong)[0] - expected[0]) > 0.1
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("interp", ["nearest", "linear", "cubic_bspline"])
+def test_the_kernel_is_the_array_expressions(rng, interp, dtype):
+    """On the device one kernel does the work: the same operations in the same order, so the same bits."""
+    from conftest import _CUPY
+
+    if _CUPY is None:
+        pytest.skip("needs CuPy and a device")
+    import importlib
+
+    module = importlib.import_module("noa_python.xform.fourier_interpolation_correction")
+    from noa_python.xform.interpolation import Interp
+
+    for shape, rank, centre, extents in (
+        ((3, 33), 1, [16.0], [40]),
+        ((2, 20, 21), 2, [9.5, 10.0], [20, 64]),
+        ((15, 64, 64), 3, [7.0, 32.0, 32.0], [256, 256, 256]),
+        ((2, 9, 10, 11), 3, [4.0, 5.0, 5.25], [9, 10, 11]),
+    ):
+        x = _CUPY.asarray(rng.normal(size=shape).astype(dtype))
+        got = module.fourier_interpolation_correction(x, interp=interp, rank=rank, center=centre, shape=extents)
+        expected = module._correct_arrays(
+            _CUPY, x, rank, list(shape[len(shape) - rank:]), [np.dtype(dtype).type(c) for c in centre], extents,
+            Interp.parse(interp))
+        assert got.dtype == np.dtype(dtype) and got.shape == x.shape
+        np.testing.assert_array_equal(_CUPY.asnumpy(got), _CUPY.asnumpy(expected))

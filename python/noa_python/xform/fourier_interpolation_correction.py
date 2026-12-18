@@ -106,6 +106,73 @@ def fourier_interpolation_correction(
             raise ValueError(f"shape should have {r} sizes, but got {len(shape)}")
         extents = [s if s > 0 else n for s, n in zip(shape, sizes)]
 
+    if xp is not np:  # one kernel launch: the same operations in the same order
+        return _correct_gpu(xp, input, r, sizes, centers, extents, interp)
+    return _correct_arrays(xp, input, r, sizes, centers, extents, interp)
+
+
+_GPU_SOURCE = r"""
+// One thread per element. sizes, centres and extents of the corrected axes are right-aligned
+// (size 1, centre 0, extent 1 for a missing axis, whose sinc is then exactly 1 and is not multiplied).
+extern "C" __global__ void correct(
+    const REAL* input, REAL* output, long long total, int rank, int power,
+    long long size0, long long size1, long long size2,
+    REAL centre0, REAL centre1, REAL centre2, REAL extent0, REAL extent1, REAL extent2)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= total)
+        return;
+    const long long sizes[3] = {size0, size1, size2};
+    const REAL centres[3] = {centre0, centre1, centre2};
+    const REAL extents[3] = {extent0, extent1, extent2};
+    const long long p = e % (size0 * size1 * size2);
+    const long long index[3] = {p / (size1 * size2), (p / size2) % size1, p % size2};
+    const REAL pi = (REAL)3.14159265358979323846;
+    REAL sinc = (REAL)1;
+    for (int i = 0; i < rank; ++i) {
+        const int j = 3 - rank + i;
+        const REAL u = ((REAL)index[j] - centres[j]) / extents[j];
+        const REAL x = pi * u;
+        const REAL line = x == (REAL)0 ? (REAL)1 : REAL_SIN(x) / x;
+        sinc = i == 0 ? line : sinc * line;
+    }
+    REAL response = sinc;
+    if (power >= 2)
+        response = sinc * sinc;
+    if (power == 4)
+        response = response * response;
+    output[e] = input[e] / response;
+}
+"""
+_GPU_KERNELS: dict = {}
+
+
+def _correct_gpu(xp, input, r, sizes, centers, extents, interp):
+    dtype = input.dtype
+    kernel = _GPU_KERNELS.get(dtype.name)
+    if kernel is None:
+        single = dtype == np.dtype(np.float32)
+        source = (_GPU_SOURCE.replace("REAL_SIN", "sinf" if single else "sin")
+                  .replace("REAL", "float" if single else "double"))
+        kernel = _GPU_KERNELS[dtype.name] = xp.RawKernel(source, "correct", options=("--fmad=false",))
+    data = xp.ascontiguousarray(input)
+    output = xp.empty(data.shape, dtype=dtype)
+    pad = 3 - r
+    size = (1,) * pad + tuple(sizes)
+    centre = (dtype.type(0),) * pad + tuple(centers)
+    extent = (dtype.type(1),) * pad + tuple(dtype.type(v) for v in extents)
+    power = {Interp.NEAREST: 1, Interp.LINEAR: 2}.get(interp, 4)
+    total = int(data.size)
+    threads = 256
+    kernel(((total + threads - 1) // threads,), (threads,),
+           (data, output, np.int64(total), np.int32(r), np.int32(power),
+            np.int64(size[0]), np.int64(size[1]), np.int64(size[2]),
+            centre[0], centre[1], centre[2], extent[0], extent[1], extent[2]))
+    return output
+
+
+def _correct_arrays(xp, input, r, sizes, centers, extents, interp):
+    dtype = input.dtype
     # sinc(pi * u) per axis, multiplied outermost axis first (noa's product is a left fold).
     pi = dtype.type(np.pi)
     sinc = None
