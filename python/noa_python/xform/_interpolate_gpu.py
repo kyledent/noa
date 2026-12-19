@@ -167,6 +167,101 @@ __device__ inline void sample_at(
         result[part] = sum0;
     }
 }
+
+// The 2-D case of sample_linear_at, written out.
+__device__ inline void sample_linear_2d_at(
+    const REAL* input, long long base, const COORD* c, int components, int height, int width,
+    REAL fill_real, REAL fill_imag, REAL* result)
+{
+    const COORD yf = COORD_FLOOR(c[0]), xf = COORD_FLOOR(c[1]);
+    const int y0 = (int)yf, x0 = (int)xf;
+    const REAL ty = (REAL)(c[0] - yf), tx = (REAL)(c[1] - xf);
+    const REAL wy[2] = {(REAL)1 - ty, ty}, wx[2] = {(REAL)1 - tx, tx};
+    const REAL* data = input + base * components;
+    REAL sum1[2] = {(REAL)0, (REAL)0};
+    for (int k1 = 0; k1 < 2; ++k1) {
+        const int yy = y0 + k1;
+        const bool ok = yy >= 0 && yy < height;
+        REAL sum2[2] = {(REAL)0, (REAL)0};
+        for (int k2 = 0; k2 < 2; ++k2) {
+            const int xx = x0 + k2;
+            const bool read = ok && xx >= 0 && xx < width;
+            const REAL* element = data + (yy * width + xx) * components;
+            for (int part = 0; part < components; ++part) {
+                const REAL value = read ? element[part] : (part == 0 ? fill_real : fill_imag);
+                sum2[part] = sum2[part] + value * wx[k2];
+            }
+        }
+        for (int part = 0; part < components; ++part)
+            sum1[part] = sum1[part] + sum2[part] * wy[k1];
+    }
+    for (int part = 0; part < components; ++part)
+        result[part] = (REAL)0 + sum1[part] * (REAL)1;  // the missing axis of sample_at: one sample, weight 1
+}
+
+// sample_at for LINEAR with a ZERO or VALUE border: the same operations in the same order, so the
+// same bits, with a window of two samples per axis and 32-bit indices along each axis. Every size
+// and every floored coordinate should fit in an int. Call it with a literal n so that it unrolls.
+__device__ inline void sample_linear_at(
+    const REAL* input, long long base, const COORD* c, int n, int components,
+    const long long* sizes, REAL fill_real, REAL fill_imag, REAL* result)
+{
+    if (n == 2) {
+        sample_linear_2d_at(input, base, c, components, (int)sizes[1], (int)sizes[2], fill_real, fill_imag, result);
+        return;
+    }
+    int index[3][2];
+    bool valid[3][2];
+    REAL weight[3][2];
+    int count[3];
+    for (int j = 0; j < 3; ++j) {
+        const int axis = j - (3 - n);
+        if (axis < 0) {
+            count[j] = 1;
+            index[j][0] = 0;
+            valid[j][0] = true;
+            weight[j][0] = (REAL)1;
+            continue;
+        }
+        count[j] = 2;
+        const COORD x = c[axis];
+        const COORD floored = COORD_FLOOR(x);
+        const int first = (int)floored;
+        const REAL t = (REAL)(x - floored);
+        weight[j][0] = (REAL)1 - t;
+        weight[j][1] = t;
+        const int size = (int)sizes[j];
+        for (int k = 0; k < 2; ++k) {
+            index[j][k] = first + k;
+            valid[j][k] = first + k >= 0 && first + k < size;
+        }
+    }
+    const int width = (int)sizes[2];
+    const long long plane = sizes[1] * sizes[2];
+    REAL sum0[2] = {(REAL)0, (REAL)0};
+    for (int k0 = 0; k0 < count[0]; ++k0) {
+        REAL sum1[2] = {(REAL)0, (REAL)0};
+        for (int k1 = 0; k1 < count[1]; ++k1) {
+            REAL sum2[2] = {(REAL)0, (REAL)0};
+            const bool ok = valid[0][k0] && valid[1][k1];
+            const long long at = base + (long long)index[0][k0] * plane + index[1][k1] * width;
+            for (int k2 = 0; k2 < count[2]; ++k2) {
+                const bool read = ok && valid[2][k2];
+                const REAL* element = input + (at + index[2][k2]) * components;
+                for (int part = 0; part < components; ++part) {
+                    const REAL value = read ? element[part] : (part == 0 ? fill_real : fill_imag);
+                    sum2[part] = sum2[part] + value * weight[2][k2];
+                }
+            }
+            for (int part = 0; part < components; ++part)
+                sum1[part] = sum1[part] + sum2[part] * weight[1][k1];
+        }
+        for (int part = 0; part < components; ++part)
+            sum0[part] = sum0[part] + sum1[part] * weight[0][k0];
+    }
+    for (int part = 0; part < components; ++part)
+        result[part] = sum0[part];
+}
 """
 
 _REAL_SPACE_KERNEL = r"""
@@ -201,7 +296,10 @@ extern "C" __global__ void interpolate(
     }
     const long long sizes[3] = {size0, size1, size2};
     REAL result[2];
-    sample_at(input, offsets[b], c, n, components, interp, border, sizes, fill_real, fill_imag, result);
+    if (interp == 1 && border == 0 && n == 2)
+        sample_linear_2d_at(input, offsets[b], c, components, (int)size1, (int)size2, fill_real, fill_imag, result);
+    else
+        sample_at(input, offsets[b], c, n, components, interp, border, sizes, fill_real, fill_imag, result);
     for (int part = 0; part < components; ++part)
         output[e * components + part] = result[part];
 }
@@ -321,6 +419,152 @@ __device__ inline void sample_spectrum_at(
         result[part] = (early && part == 1) ? -sum0 : sum0;
     }
 }
+
+__device__ inline bool frequency_tap_int(
+    int k, int lowest, int highest, int logical, int physical, bool is_index, bool centered, int* index)
+{
+    int i = is_index ? k : (centered ? k + logical / 2 : (k < 0 ? k + logical : k));
+    *index = i < 0 ? 0 : (i > physical - 1 ? physical - 1 : i);
+    return k >= lowest && k <= highest;
+}
+
+// The 2-D case of sample_spectrum_linear_at, written out.
+__device__ inline void sample_spectrum_linear_2d_at(
+    const REAL* input, long long base, const COORD* f, int components,
+    const long long* geometry, int is_rfft, int centered, int flip, REAL* result)
+{
+    const int lowest_y = (int)geometry[1], lowest_x = (int)geometry[2];
+    const int highest_y = (int)geometry[4], highest_x = (int)geometry[5];
+    const int logical_y = (int)geometry[7], logical_x = (int)geometry[8];
+    const int physical_y = (int)geometry[10], physical_x = (int)geometry[11];
+    const bool early = flip == 2 && f[1] < (COORD)0;
+    const COORD y = early ? -f[0] : f[0], x = early ? -f[1] : f[1];
+    const COORD yf = COORD_FLOOR(y), xf = COORD_FLOOR(x);
+    const int y0 = (int)yf, x0 = (int)xf;
+    const REAL ty = (REAL)(y - yf), tx = (REAL)(x - xf);
+    const REAL wy[2] = {(REAL)1 - ty, ty}, wx[2] = {(REAL)1 - tx, tx};
+    int iy[2], iy_flipped[2], ix[2];
+    bool vy[2], vy_flipped[2], vx[2], negated[2];
+    for (int k = 0; k < 2; ++k) {
+        vy[k] = frequency_tap_int(y0 + k, lowest_y, highest_y, logical_y, physical_y, false, centered, &iy[k]);
+        iy_flipped[k] = 0;
+        vy_flipped[k] = flip == 1 && frequency_tap_int(
+            -(y0 + k), lowest_y, highest_y, logical_y, physical_y, false, centered, &iy_flipped[k]);
+        negated[k] = flip == 1 && x0 + k < 0;
+        vx[k] = frequency_tap_int(negated[k] ? -(x0 + k) : x0 + k, lowest_x, highest_x, logical_x, physical_x,
+                                  is_rfft, centered, &ix[k]);
+    }
+    const REAL* data = input + base * components;
+    REAL sum1[2] = {(REAL)0, (REAL)0};
+    for (int k1 = 0; k1 < 2; ++k1) {
+        REAL sum2[2] = {(REAL)0, (REAL)0};
+        for (int k2 = 0; k2 < 2; ++k2) {
+            const bool flipped = negated[k2];
+            REAL value[2] = {(REAL)0, (REAL)0};
+            if ((flipped ? vy_flipped[k1] : vy[k1]) && vx[k2]) {
+                const REAL* element = data + ((flipped ? iy_flipped[k1] : iy[k1]) * physical_x + ix[k2]) * components;
+                value[0] = element[0];
+                if (components == 2)
+                    value[1] = flipped ? -element[1] : element[1];
+            }
+            for (int part = 0; part < components; ++part)
+                sum2[part] = sum2[part] + value[part] * wx[k2];
+        }
+        for (int part = 0; part < components; ++part)
+            sum1[part] = sum1[part] + sum2[part] * wy[k1];
+    }
+    result[0] = (REAL)0 + sum1[0] * (REAL)1;
+    if (components == 2) {
+        const REAL imag = (REAL)0 + sum1[1] * (REAL)1;
+        result[1] = early ? -imag : imag;
+    }
+}
+
+// sample_spectrum_at for LINEAR: the same operations in the same order, so the same bits, with a
+// window of two samples per axis and 32-bit indices along each axis. Every size and every floored
+// frequency should fit in an int. Call it with literal n, is_rfft, centered and flip so that it unrolls.
+__device__ inline void sample_spectrum_linear_at(
+    const REAL* input, long long base, const COORD* f, int n, int components,
+    const long long* geometry, int is_rfft, int centered, int flip, REAL* result)
+{
+    if (n == 2) {
+        sample_spectrum_linear_2d_at(input, base, f, components, geometry, is_rfft, centered, flip, result);
+        return;
+    }
+    const bool early = flip == 2 && f[n - 1] < (COORD)0;
+    int index[3][2], index_flipped[2][2];
+    bool valid[3][2], valid_flipped[2][2], negated[2];
+    REAL weight[3][2];
+    int count[3];
+    for (int j = 0; j < 3; ++j) {
+        const int axis = j - (3 - n);
+        if (axis < 0) {
+            count[j] = 1;
+            index[j][0] = 0;
+            valid[j][0] = true;
+            index_flipped[j][0] = 0;
+            valid_flipped[j][0] = true;
+            weight[j][0] = (REAL)1;
+            continue;
+        }
+        count[j] = 2;
+        const int lowest = (int)geometry[j], highest = (int)geometry[3 + j];
+        const int logical = (int)geometry[6 + j], physical = (int)geometry[9 + j];
+        const bool is_index = is_rfft && j == 2;
+        const COORD x = early ? -f[axis] : f[axis];
+        const COORD floored = COORD_FLOOR(x);
+        const int first = (int)floored;
+        const REAL t = (REAL)(x - floored);
+        weight[j][0] = (REAL)1 - t;
+        weight[j][1] = t;
+        for (int k = 0; k < 2; ++k) {
+            const int frequency = first + k;
+            if (j < 2) {
+                valid[j][k] = frequency_tap_int(frequency, lowest, highest, logical, physical, is_index, centered,
+                                                &index[j][k]);
+                valid_flipped[j][k] = flip == 1 && frequency_tap_int(
+                    -frequency, lowest, highest, logical, physical, is_index, centered, &index_flipped[j][k]);
+            } else {
+                negated[k] = flip == 1 && frequency < 0;
+                valid[j][k] = frequency_tap_int(negated[k] ? -frequency : frequency, lowest, highest, logical,
+                                                physical, is_index, centered, &index[j][k]);
+            }
+        }
+    }
+    const int width = (int)geometry[11];
+    const long long plane = geometry[10] * geometry[11];
+    REAL sum0[2] = {(REAL)0, (REAL)0};
+    for (int k0 = 0; k0 < count[0]; ++k0) {
+        REAL sum1[2] = {(REAL)0, (REAL)0};
+        for (int k1 = 0; k1 < count[1]; ++k1) {
+            REAL sum2[2] = {(REAL)0, (REAL)0};
+            for (int k2 = 0; k2 < count[2]; ++k2) {
+                const bool flipped = negated[k2];
+                const bool read = (flipped ? valid_flipped[0][k0] && valid_flipped[1][k1]
+                                           : valid[0][k0] && valid[1][k1]) && valid[2][k2];
+                REAL value[2] = {(REAL)0, (REAL)0};
+                if (read) {
+                    const long long at = flipped
+                        ? base + (long long)index_flipped[0][k0] * plane + index_flipped[1][k1] * width
+                        : base + (long long)index[0][k0] * plane + index[1][k1] * width;
+                    const REAL* element = input + (at + index[2][k2]) * components;
+                    value[0] = element[0];
+                    if (components == 2)
+                        value[1] = flipped ? -element[1] : element[1];
+                }
+                for (int part = 0; part < components; ++part)
+                    sum2[part] = sum2[part] + value[part] * weight[2][k2];
+            }
+            for (int part = 0; part < components; ++part)
+                sum1[part] = sum1[part] + sum2[part] * weight[1][k1];
+        }
+        for (int part = 0; part < components; ++part)
+            sum0[part] = sum0[part] + sum1[part] * weight[0][k0];
+    }
+    result[0] = sum0[0];
+    if (components == 2)
+        result[1] = early ? -sum0[1] : sum0[1];
+}
 """
 
 _SPECTRUM_KERNEL = r"""
@@ -336,7 +580,10 @@ extern "C" __global__ void interpolate_spectrum(
     const long long b = e / points;
     const COORD* f = frequencies + (frequency_batch[b] * points + e % points) * n;
     REAL result[2];
-    sample_spectrum_at(input, offsets[b], f, n, components, interp, geometry, is_rfft, centered, flip, result);
+    if (interp == 1 && n == 2)
+        sample_spectrum_linear_2d_at(input, offsets[b], f, components, geometry, is_rfft, centered, flip, result);
+    else
+        sample_spectrum_at(input, offsets[b], f, n, components, interp, geometry, is_rfft, centered, flip, result);
     for (int part = 0; part < components; ++part)
         output[e * components + part] = result[part];
 }

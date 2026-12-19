@@ -63,16 +63,24 @@ __device__ inline void add_slices_at(
         const COORD window = windowed_sinc(rz, parameters[4], blackman);
         const COORD f[2] = {ry * parameters[0], rx * parameters[1]};
         REAL sampled[2];
-        nd::sample_spectrum_at(slices, slice_base + i * slice_elements, f, 2, components, interp, geometry, 1,
-                               centered, flip, sampled);
+        if (interp == 1)
+            nd::sample_spectrum_linear_at(slices, slice_base + i * slice_elements, f, 2, components, geometry, 1,
+                                          centered, flip, sampled);
+        else
+            nd::sample_spectrum_at(slices, slice_base + i * slice_elements, f, 2, components, interp, geometry, 1,
+                                   centered, flip, sampled);
         for (int part = 0; part < components; ++part)
             value[part] = value[part] + sampled[part] * (REAL)window;
         if (flags & 2) {
             W_OUT w = (W_OUT)window;
             if (flags & 1) {
                 W_IN sampled_weight[2];
-                nw::sample_spectrum_at(weights, slice_base + i * slice_elements, f, 2, 1, interp, geometry, 1,
-                                       centered, flip, sampled_weight);
+                if (interp == 1)
+                    nw::sample_spectrum_linear_at(weights, slice_base + i * slice_elements, f, 2, 1, geometry, 1,
+                                                  centered, flip, sampled_weight);
+                else
+                    nw::sample_spectrum_at(weights, slice_base + i * slice_elements, f, 2, 1, interp, geometry, 1,
+                                           centered, flip, sampled_weight);
                 w = (W_OUT)sampled_weight[0] * w;
             }
             *weight = *weight + w;

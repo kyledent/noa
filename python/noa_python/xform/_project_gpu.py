@@ -19,7 +19,10 @@ __device__ inline void read_at(
     const REAL* data, unsigned long long, long long base, long long, const COORD* c, int n, int components,
     int interp, const long long* sizes, REAL* result)
 {
-    sample_at(data, base, c, n, components, interp, 0, sizes, (REAL)0, (REAL)0, result);
+    if (interp == 1 && n == 2)
+        sample_linear_2d_at(data, base, c, components, (int)sizes[1], (int)sizes[2], (REAL)0, (REAL)0, result);
+    else
+        sample_at(data, base, c, n, components, interp, 0, sizes, (REAL)0, (REAL)0, result);
 }
 """
 

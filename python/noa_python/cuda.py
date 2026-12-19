@@ -48,6 +48,18 @@ Parts and the device functions they define
     ``long long frequency2index(long long frequency, long long size, bool centered)`` along a full
     axis; ``COORD round_half_away(COORD x)``, ``std::round``.
 
+``void sample_linear_at(input, base, c, n, components, sizes, fill_real, fill_imag, result)`` (in
+``"real_space"``) and ``void sample_spectrum_linear_at(input, base, f, n, components, geometry,
+is_rfft, centered, flip, result)`` (in ``"spectrum"``)
+    ``sample_at`` for LINEAR with a ZERO or VALUE border, and ``sample_spectrum_at`` for LINEAR:
+    the same operations in the same order, so the same bits (tested), with a window of two samples
+    and 32-bit indices along each axis. Sizes and floored coordinates should fit in an int. With
+    ``n == 2`` they are the written-out ``sample_linear_2d_at(input, base, c, components, height,
+    width, fill_real, fill_imag, result)`` and ``sample_spectrum_linear_2d_at(input, base, f,
+    components, geometry, is_rfft, centered, flip, result)``, which a kernel can also call directly
+    and which are several times faster than the general readers when a thread reads many times
+    (``benchmarks/texture_reads.py``). The gain is in 2-D: with ``n == 3`` expect little.
+
 ``"real_space"`` and ``"spectrum"`` both define ``axis_weights``: ask for them together
 (``device_source("real_space", "spectrum", ...)``) and it is emitted once.
 
