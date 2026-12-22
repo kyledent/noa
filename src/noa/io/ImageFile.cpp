@@ -976,7 +976,7 @@ namespace noa::io {
         isize n_strips = divide_up(isize{m_shape[1]}, n_rows_per_strip);
         if (n_strips > 4096) {
             n_rows_per_strip *= (1 + m_shape[1] / 4096);
-            n_strips = divide_up(n_rows_per_strip, isize{m_shape[1]});
+            n_strips = divide_up(isize{m_shape[1]}, n_rows_per_strip);
         }
 
         const isize bytes_per_strip = n_rows_per_strip * n_bytes_per_row;
@@ -1024,24 +1024,27 @@ namespace noa::io {
 
             isize irow{};
             for (tstrip_t strip = 0; strip < n_strips; ++strip) {
+                // The last strip stops at the end of the image.
+                const isize n_rows = std::min(n_rows_per_strip, isize{m_shape[1]} - irow);
+                const isize n_bytes = n_rows * n_bytes_per_row;
                 if constexpr (std::same_as<T, std::byte> and N == 3) {
                     io::encode(
-                        input.subregion(slice, Slice{irow, irow + n_rows_per_strip}).as_1d(), input_dtype,
-                        Span(buffer.get(), bytes_per_strip), m_dtype,
+                        input.subregion(slice, Slice{irow, irow + n_rows}).as_1d(), input_dtype,
+                        Span(buffer.get(), n_bytes), m_dtype,
                         EncodeOptions{.clamp = clamp, .endian_swap = false, .n_threads = 1}
                     );
                 } else {
                     io::encode(
-                        input.subregion(slice, 0, Slice{irow, irow + n_rows_per_strip}),
-                        Span(buffer.get(), bytes_per_strip), m_dtype,
+                        input.subregion(slice, 0, Slice{irow, irow + n_rows}),
+                        Span(buffer.get(), n_bytes), m_dtype,
                         EncodeOptions{.clamp = clamp, .endian_swap = false, .n_threads = 1}
                     );
                 }
-                check(::TIFFWriteEncodedStrip(tiff, strip, buffer.get(), static_cast<tmsize_t>(bytes_per_strip)) != -1,
+                check(::TIFFWriteEncodedStrip(tiff, strip, buffer.get(), static_cast<tmsize_t>(n_bytes)) != -1,
                       "An error occurred while writing slice={}, strip={}. {}",
                       slice, strip, s_error_buffer);
 
-                irow += n_rows_per_strip;
+                irow += n_rows;
             }
             check(::TIFFWriteDirectory(tiff), "Failed to write slice={}, {}", slice, s_error_buffer);
             current_directory += 1;
