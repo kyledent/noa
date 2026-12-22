@@ -264,9 +264,10 @@ namespace noa::xform::details {
 
     private:
         NOA_HD constexpr auto get_input_value_(input_real_type conjugate, const Vec<Index, B + 3>& batched_indices) const {
-            auto value = m_input_slices[batched_indices];
+            input_value_type value = m_input_slices[batched_indices];
             if constexpr (nt::complex<input_value_type, output_value_type>) {
-                return static_cast<output_value_type>(value * conjugate);
+                value.imag *= conjugate;
+                return static_cast<output_value_type>(value);
             } else {
                 return cast_or_abs_squared<output_value_type>(value);
             }

@@ -181,3 +181,63 @@ TEST_CASE("xform::rasterize_central_slices_3d, stays within the stored columns")
     REQUIRE(total > 0);
     REQUIRE(x0_plane == 0);
 }
+
+TEST_CASE("xform::rasterize_central_slices_3d, complex slices are conjugated across x = 0") {
+    // A slice element that the rotation sends to x < 0 is inserted at the opposite frequency, as its conjugate.
+    auto devices = std::vector<Device>{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    constexpr auto slice_shape = Shape3{1, 32, 32};
+    constexpr auto volume_shape = Shape3{32, 32, 32};
+
+    for (auto& device: devices) {
+        const auto stream = StreamGuard(device);
+        const auto options = ArrayOption{device, Allocator::MANAGED};
+        INFO(device);
+
+        const Array real = noa::random(noa::Uniform<f32>{1, 10}, slice_shape.rfft(), options);
+        const Array imag = noa::random(noa::Uniform<f32>{1, 10}, slice_shape.rfft(), options);
+        const Array slice = noa::empty<c32>(slice_shape.rfft(), options);
+        const Array slice_conj = noa::empty<c32>(slice_shape.rfft(), options);
+        real.eval();
+        imag.eval();
+        for (isize y{}; y < slice_shape[1]; ++y) {
+            for (isize x{}; x < slice_shape[2] / 2 + 1; ++x) {
+                const auto re = real.span()(0, y, x);
+                const auto im = imag.span()(0, y, x);
+                slice.span()(0, y, x) = c32{re, im};
+                slice_conj.span()(0, y, x) = c32{re, -im};
+            }
+        }
+
+        const auto rasterize = [&](const auto& input, const Mat33<f32>& rotation) {
+            using value_t = noa::traits::mutable_value_type_t<decltype(input)>;
+            const Array volume = noa::zeros<value_t>(volume_shape.rfft(), options);
+            nx::rasterize_central_slices_3d<"h2h">(
+                input, {}, slice_shape, volume, {}, volume_shape,
+                {}, rotation, {.fftfreq_cutoff = 0.45});
+            return volume;
+        };
+
+        // Half a turn around z sends (y, x) to (-y, -x), so every element with x > 0 crosses.
+        const auto identity = Mat33<f32>::eye(1);
+        const auto half_turn = Mat33<f32>::from_diagonal(Vec<f32, 3>{1, -1, -1});
+        REQUIRE(test::allclose_abs_safe(rasterize(slice, half_turn), rasterize(slice_conj, identity), 1e-5));
+
+        // Conjugating leaves the real part alone, so it should match the real slice for any rotation.
+        for (const f32 angle: {25.f, 100.f, 160.f, 250.f}) {
+            INFO("angle = " << angle);
+            const auto rotation = nx::euler2matrix(noa::deg2rad(Vec{angle, 20.f, 10.f}), {.axes = "zyx"});
+            const Array volume = rasterize(slice, rotation).eval();
+            const Array expected = rasterize(real, rotation).eval();
+            f64 max_error{};
+            for (isize z{}; z < volume_shape[0]; ++z)
+                for (isize y{}; y < volume_shape[1]; ++y)
+                    for (isize x{}; x < volume_shape[2] / 2 + 1; ++x)
+                        max_error = std::max(max_error, static_cast<f64>(std::abs(
+                            volume.span()(z, y, x).real - expected.span()(z, y, x))));
+            REQUIRE(max_error < 1e-4);
+        }
+    }
+}
