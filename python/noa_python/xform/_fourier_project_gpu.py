@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026, Diamond Light Source
-"""Central-slice insertion, insert-and-extract and rasterisation as GPU kernels.
+"""Central-slice insertion, extraction, insert-and-extract and rasterisation as GPU kernels.
 
 The insertion kernels run one thread per output element (voxel or output-slice pixel), which
 loops over the input slices: the operations and their order are those of the array expressions
 of ``fourier_project``. The windowed sinc takes a sine and two cosines, which the device may
 round differently from the host, so the results agree with NumPy's to rounding, not bit for bit.
+
+The extraction kernel runs one thread per slice pixel. Its windowed sinc is computed on the host, so
+it gives NumPy's result exactly, except with the Lanczos interpolations, whose weights are computed
+on the device.
 
 The rasterisation kernel runs one thread per slice element and adds to the volume with atomic
 operations: the order of the additions to one voxel is not defined, as with a scatter-add.
@@ -193,6 +197,77 @@ extern "C" __global__ void insert_and_extract_central_slices(
     for (int part = 0; part < components; ++part)
         output[e * components + part] = out[part];
     if (flags & 2)
+        output_weight[e] = weight_out;
+}
+
+// Passed by value. parameters: ews y, ews x at 2, 3 (see slice2grid), cutoff squared at 6.
+struct ExtractSettings {
+    long long geometry[12];
+    long long total, n_slices, height, width, logical_width, window_size;
+    COORD parameters[7];
+    COORD target[3];
+    int components, interp, volume_centered, slices_centered, flip, flags;
+};
+
+__device__ inline COORD slice_fftfreq(long long index, long long size, bool centered)
+{
+    const long long k = centered ? index - size / 2 : (index < (size + 1) / 2 ? index : index - size);
+    return (COORD)k / (COORD)size;
+}
+
+extern "C" __global__ void extract_central_slices(
+    const REAL* volume, const W_IN* weights, const COORD* rotation, const COORD* scaling,
+    REAL* output, W_OUT* output_weight, const long long* volume_batch,
+    const COORD* w_offsets, const COORD* w_values, const ExtractSettings s)
+{
+    const long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (e >= s.total)
+        return;
+    const long long pixels = s.height * s.width;
+    const long long image = e / pixels;  // over the batches and the slices
+    const unsigned int p = (unsigned int)(e - image * pixels), width = (unsigned int)s.width;
+    const long long volume_base = volume_batch[image / s.n_slices] * s.geometry[9] * s.geometry[10] * s.geometry[11];
+    COORD g[3];
+    slice2grid(slice_fftfreq(p / width, s.height, s.slices_centered), (COORD)(p % width) / (COORD)s.logical_width,
+               scaling + image * 4, rotation + image * 9, s.parameters, s.flags & 32, s.flags & 8, g);
+
+    REAL out[2] = {(REAL)0, (REAL)0};
+    W_OUT weight_out = (W_OUT)0;
+    for (long long i = 0; i < s.window_size; ++i) {
+        const COORD fz = (s.flags & 128) ? g[0] + w_offsets[i] : g[0];
+        if (!(((fz * fz + g[1] * g[1]) + g[2] * g[2]) <= s.parameters[6]))
+            continue;
+        const COORD f[3] = {fz * s.target[0], g[1] * s.target[1], g[2] * s.target[2]};
+        REAL value[2];
+        if (s.interp == 1)
+            nd::sample_spectrum_linear_at(volume, volume_base, f, 3, s.components, s.geometry, 1, s.volume_centered,
+                                          2, value);
+        else
+            nd::sample_spectrum_at(volume, volume_base, f, 3, s.components, s.interp, s.geometry, 1,
+                                   s.volume_centered, s.flip, value);
+        W_OUT weight = (W_OUT)1;
+        if (s.flags & 1) {
+            W_IN sampled_weight[2];
+            if (s.interp == 1)
+                nw::sample_spectrum_linear_at(weights, volume_base, f, 3, 1, s.geometry, 1, s.volume_centered, 2,
+                                              sampled_weight);
+            else
+                nw::sample_spectrum_at(weights, volume_base, f, 3, 1, s.interp, s.geometry, 1, s.volume_centered,
+                                       s.flip, sampled_weight);
+            weight = (W_OUT)sampled_weight[0];
+        }
+        if (s.flags & 128) {
+            for (int part = 0; part < s.components; ++part)
+                value[part] = value[part] * (REAL)w_values[i];
+            weight = weight * (W_OUT)w_values[i];
+        }
+        for (int part = 0; part < s.components; ++part)
+            out[part] = out[part] + value[part];
+        weight_out = weight_out + weight;
+    }
+    for (int part = 0; part < s.components; ++part)
+        output[e * s.components + part] = out[part];
+    if (s.flags & 2)
         output_weight[e] = weight_out;
 }
 
@@ -438,6 +513,54 @@ def insert_and_extract_gpu(xp, layout, interp, slices, weights, slice_hw, rotati
          np.int64(window_size), np.int32(2 if slices.dtype.kind == "c" else 1),
          np.int32(_INTERP_CODES[interp.name]), np.int32(layout.is_xc2xx),
          np.int32(1 if interp.window_size() > 2 else 2), np.int32(flags)),
+    )
+    return output, (output_weight if flags & WEIGHTS_OUT else None)
+
+
+def extract_gpu(xp, layout, interp, volume, weights, volume_batch, grid, slice_shape, rotation, scaling, ews, target,
+                w_offsets, w_values, cutoff_sqd, weight_type):
+    """``volume`` ``(Bv.., D, H, W // 2 + 1)`` of logical shape ``grid``; ``slice_shape``: logical ``(B.., N, H, W)``;
+    ``volume_batch``: the index of the volume of every output batch element (host); ``rotation``/``scaling``
+    ``(B.., N, 3, 3)``/``(.., 2, 2)``; ``w_offsets``/``w_values`` as in :func:`insert_and_extract_gpu`;
+    ``weight_type``: the dtype of the weights to return, or None. Returns new arrays."""
+    from ..fft.frequency import frequency_bounds, rfft_shape
+
+    ct = rotation.dtype.type
+    real = _real(volume.dtype)
+    data, weights_in, weight_in_type, rotation, scaling, flags = _slice_arguments(
+        xp, volume, weights if weight_type is not None else None, rotation, scaling, ct)
+    if flags & SCALING:
+        flags = (flags & ~SCALING) | OUTPUT_SCALING  # slice2grid reads the scaling under this flag
+    if ews is not None:
+        flags |= CURVATURE
+    shape = rfft_shape(slice_shape)
+    output = xp.empty(shape, dtype=volume.dtype)
+    if weight_type is None:
+        weight_out_type, output_weight = real, output  # not written
+    else:
+        flags |= WEIGHTS_OUT
+        weight_out_type, output_weight = weight_type, xp.empty(shape, dtype=weight_type)
+    if w_offsets is None:
+        w_offsets = w_values = rotation  # not read
+        window_size = 1
+    else:
+        flags |= W_WINDOW
+        window_size = len(w_offsets)
+        w_offsets, w_values = _parameters(xp, ct, w_offsets), _parameters(xp, ct, w_values)
+    settings = np.zeros((), dtype=np.dtype([  # ExtractSettings
+        ("geometry", np.int64, 12), ("sizes", np.int64, 6), ("parameters", ct, 7), ("target", ct, 3),
+        ("options", np.int32, 6)], align=True))
+    total = int(np.prod(shape, dtype=np.int64))
+    settings["geometry"] = spectrum_geometry(*frequency_bounds(grid, rfft=True), grid, rfft_shape(grid))
+    settings["sizes"] = (total, shape[-3], shape[-2], shape[-1], slice_shape[-1], window_size)
+    settings["parameters"] = (0, 0, *((0, 0) if ews is None else ews), 0, 0, cutoff_sqd)
+    settings["target"] = target
+    settings["options"] = (2 if volume.dtype.kind == "c" else 1, _INTERP_CODES[interp.name], layout.is_xc2xx,
+                           layout.is_xx2xc, 1 if interp.window_size() > 2 else 2, flags)
+    _launch(
+        _kernel(xp, "extract_central_slices", real, ct, weight_in_type, weight_out_type), total,
+        (data, weights_in, rotation, scaling, output, output_weight,
+         xp.asarray(np.ascontiguousarray(volume_batch, dtype=np.int64)), w_offsets, w_values, settings),
     )
     return output, (output_weight if flags & WEIGHTS_OUT else None)
 

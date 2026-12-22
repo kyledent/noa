@@ -141,6 +141,72 @@ def test_insert_and_extract_agrees_on_both_backends(rng, layout, dtype, coord, c
     close(on_gpu, on_cpu)
 
 
+SLICE_CASES = [
+    dict(),
+    dict(return_weight=True),
+    dict(interp="nearest", return_weight=True),
+    dict(interp="cubic", weights=True, return_weight=True),
+    dict(interp="cubic_bspline", fftfreq_cutoff=0.35),
+    dict(interp="lanczos6", weights=True, return_weight=True),
+    dict(weights=True, return_weight=True, scaling=True),
+    dict(ews_radius=(40.0, -55.0), scaling=True),
+    dict(w_windowed_sinc=(0.1, 0.3), return_weight=True),
+    dict(w_windowed_sinc=(0.15, 0.25), weights=True, return_weight=True, ews_radius=35.0),
+    dict(fftfreq_cutoff=0.9, target_shape=(20, 18, 16)),
+]
+
+
+@pytest.mark.parametrize("case", SLICE_CASES, ids=[",".join(c) or "plain" for c in SLICE_CASES])
+@pytest.mark.parametrize("dtype,coord", [(np.complex64, np.float32), (np.complex128, np.float64),
+                                         (np.float32, np.float64), (np.complex64, np.float64)])
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_extract_agrees_on_both_backends(rng, layout, dtype, coord, case):
+    """The windowed sinc is computed on the host: the same bits, but for the weights of Lanczos."""
+    case = dict(case)
+    volume_shape, slice_shape = (2, 10, 12, 13), (2, 5, 11, 14)
+    volume = half(rng, volume_shape, dtype)
+    weights = np.abs(half(rng, volume_shape, np.float64)) if case.pop("weights", False) else None
+    scaling = scalings(rng, (2, 5), coord) if case.pop("scaling", False) else None
+    on_gpu, on_cpu = both(fp.extract_central_slices_3d, layout, volume, weights, volume_shape, slice_shape, scaling,
+                          rotations(rng, (2, 5), coord), **case)
+    close(on_gpu, on_cpu, units=64 if "lanczos" in case.get("interp", "") else 0)
+
+
+def test_extract_broadcasts_one_volume_and_one_matrix(rng):
+    volume_shape, slice_shape = (1, 1, 12, 12, 12), (2, 3, 4, 12, 12)
+    volume = half(rng, volume_shape, np.complex64)
+    on_gpu, on_cpu = both(fp.extract_central_slices_3d, "hc2hc", volume, None, volume_shape, slice_shape, None,
+                          rotations(rng, (), np.float32))
+    close(on_gpu, on_cpu, units=0)
+    np.testing.assert_array_equal(to_np(on_gpu)[0, 0, 0], to_np(on_gpu)[1, 2, 3])
+
+
+def test_extract_reads_the_volume_of_its_batch_and_views(rng):
+    """Batch axes of the volume broadcast along one axis only, and an input that is not contiguous."""
+    volume_shape, slice_shape = (2, 1, 9, 10, 12), (2, 3, 2, 10, 12)
+    volume = half(rng, volume_shape, np.complex64)
+    r = rotations(rng, (2, 3, 2), np.float32)
+    on_cpu = fp.extract_central_slices_3d("hc2h", volume, None, volume_shape, slice_shape, None, r)
+    reversed_twice = _CUPY.asarray(volume[..., ::-1].copy())[..., ::-1]
+    on_gpu = fp.extract_central_slices_3d("hc2h", reversed_twice, None, volume_shape, slice_shape, None,
+                                          _CUPY.asarray(r))
+    close(on_gpu, on_cpu, units=0)
+
+
+def test_extract_is_one_kernel(rng, monkeypatch):
+    """An array on the device never takes the array path."""
+    def refuse(*_, **__):
+        raise AssertionError("the array path was taken")
+
+    monkeypatch.setattr(fp, "interpolate_spectrum", refuse)
+    volume = _CUPY.asarray(half(rng, (12, 12, 12), np.complex64))
+    eye = np.eye(3, dtype=np.float32)
+    fp.extract_central_slices_3d("hc2hc", volume, None, (12, 12, 12), (1, 12, 12), None, eye, return_weight=True,
+                                 w_windowed_sinc=(0.1, 0.3))
+    with pytest.raises(AssertionError, match="array path"):
+        fp.extract_central_slices_3d("hc2hc", volume.get(), None, (12, 12, 12), (1, 12, 12), None, eye)
+
+
 RASTER_CASES = [
     dict(),
     dict(weights=True, return_weight=True),

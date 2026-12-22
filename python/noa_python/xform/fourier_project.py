@@ -823,6 +823,22 @@ def extract_central_slices_3d(
     fftfreq_blackman = max(ct(sinc_option.fftfreq_blackman), one_voxel)
     window_size = _blackman_window_size(fftfreq_blackman, target[0])
 
+    if xp is not np and not getattr(volume, "_is_texture", False):
+        # One kernel launch, the same operations in the same order. A hardware texture takes the array path below.
+        from ._fourier_project_gpu import extract_gpu
+
+        offsets = values = None
+        if window_size > 1:
+            offsets = [ct(s - window_size // 2) / target[0] for s in range(window_size)]
+            values = [_windowed_sinc_scalar(offset, fftfreq_sinc, fftfreq_blackman) for offset in offsets]
+        volume_index = np.arange(int(np.prod(volume_batch, dtype=np.int64)), dtype=np.int64).reshape(volume_batch)
+        out, weight_out = extract_gpu(
+            xp, layout, interp.erase_fast(), volume, volume_weight, np.broadcast_to(volume_index, batch).reshape(-1),
+            grid, slice_shape, rotation, scaling, ews, target, offsets, values, cutoff_sqd,
+            weight_real if return_weight else None,
+        )
+        return (out, weight_out) if return_weight else out
+
     out = xp.zeros(batch + (count, height, width), dtype=volume.dtype)
     weight_out = xp.zeros(batch + (count, height, width), dtype=weight_real) if return_weight else None
     zero = volume.dtype.type(0)
