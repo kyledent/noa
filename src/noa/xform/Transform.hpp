@@ -64,7 +64,13 @@ namespace noa::xform::details {
             else {
                 NOA_ASSERT(xform.is_contiguous());
                 constexpr usize B = nt::array_size_v<Xform>;
-                return AccessorRestrictContiguous<value_t, B>(xform.get(), xform.strides());
+                // The operators index the transforms with the output batches, so broadcast the batch axes,
+                // as to_interpolator_input does for the input. The last axis is contiguous and not broadcast.
+                auto strides = xform.strides();
+                for (usize i{}; i + 1 < B; ++i)
+                    if (xform.shape()[i] == 1)
+                        strides[i] = 0;
+                return AccessorRestrictContiguous<value_t, B>(xform.get(), strides);
             }
         } else {
             static_assert(nt::always_false<Xform>);

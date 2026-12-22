@@ -1,5 +1,8 @@
+#include <exception>
 #include <cstring>  // memcpy
 #include <mutex>
+#include <string>
+#include <utility>  // std::exchange
 #include <cstdio>
 
 #ifdef NOA_ENABLE_TIFF
@@ -107,7 +110,7 @@ namespace noa::io {
                 m_shape = {shape[2] / grid_size[2], grid_size[2], shape[1], shape[0]};
             } else {
                 panic("Data shape is not recognized. "
-                      "Got nx,ny,nz:{}, mx,my,mz:{}, group:",
+                      "Got nx,ny,nz:{}, mx,my,mz:{}, group:{}",
                       shape, grid_size, space_group);
             }
         }
@@ -156,12 +159,19 @@ namespace noa::io {
         }
 
         // Check if stats are set.
-        const auto stats = mrc_stats[1] == -1.f and mrc_stats[2] == 2.f ? ImageFileStats{} : ImageFileStats{
-            .min = static_cast<f64>(mrc_stats[0]),
-            .max = static_cast<f64>(mrc_stats[1]),
-            .mean = static_cast<f64>(mrc_stats[2]),
-            .stddev = static_cast<f64>(mrc_stats[3]),
-        };
+        // MRC2014: max < min, mean < min(min, max), and rms < 0 mean "not set".
+        // Files written by earlier versions of noa have (0,-1,2,-1) when nothing is set.
+        ImageFileStats stats{};
+        if (not (mrc_stats[0] == 0.f and mrc_stats[1] == -1.f and mrc_stats[2] == 2.f)) {
+            if (mrc_stats[1] >= mrc_stats[0]) {
+                stats.min = static_cast<f64>(mrc_stats[0]);
+                stats.max = static_cast<f64>(mrc_stats[1]);
+            }
+            if (mrc_stats[2] >= std::min(mrc_stats[0], mrc_stats[1]))
+                stats.mean = static_cast<f64>(mrc_stats[2]);
+            if (mrc_stats[3] >= 0.f)
+                stats.stddev = static_cast<f64>(mrc_stats[3]);
+        }
 
         return noa::make_tuple(m_shape, m_spacing.as<f64>(), m_dtype, Compression::NONE, stats);
     }
@@ -239,7 +249,7 @@ namespace noa::io {
 
         const auto mrc_stats = stats.has_all() ?
             Vec{stats.min, stats.max, stats.mean, stats.stddev}.as<f32>() :
-            Vec{0.f, -1.f, 2.f, -1.f};
+            Vec{0.f, -1.f, -2.f, -1.f}; // MRC2014: not set
 
         // Initialize the header.
         std::byte buffer[1024]{};
@@ -412,6 +422,11 @@ namespace {
         format_message_tiff_(s_error_buffer, module, fmt, args);
     }
 
+    // Returns the current error and clears it, so that it is reported once and not by the next files of this thread.
+    auto tiff_take_error() -> std::string {
+        return std::exchange(s_error_buffer, {});
+    }
+
     extern "C" void tiff_warning(const char*, const char*, va_list) {
         // TODO
     }
@@ -427,6 +442,7 @@ namespace {
         }
 
         // Create a new TIFF client from the std::FILE.
+        s_error_buffer.clear(); // errors left by other files of this thread
         ::TIFF* tiff = ::TIFFClientOpen(
             "tifffile", mode, handle,
             tiff_client_read,
@@ -437,7 +453,8 @@ namespace {
             tiff_client_map,
             tiff_client_unmap
         );
-        check(tiff != nullptr, "Error while opening TIFF client from FILE stream. {}", s_error_buffer);
+        if (tiff == nullptr)
+            panic("Error while opening TIFF client from FILE stream. {}", tiff_take_error());
         return tiff;
     }
 
@@ -547,16 +564,16 @@ namespace {
                 *bits_per_sample = 64;
                 *sample_format = SAMPLEFORMAT_IEEEFP;
                 break;
-            case DataType::C16:
-                *bits_per_sample = 16;
-                *sample_format = SAMPLEFORMAT_COMPLEXIEEEFP;
-                break;
-            case DataType::C32:
+            case DataType::C16: // the bits per sample include the real and imaginary parts
                 *bits_per_sample = 32;
                 *sample_format = SAMPLEFORMAT_COMPLEXIEEEFP;
                 break;
-            case DataType::C64:
+            case DataType::C32:
                 *bits_per_sample = 64;
+                *sample_format = SAMPLEFORMAT_COMPLEXIEEEFP;
+                break;
+            case DataType::C64:
+                *bits_per_sample = 128;
                 *sample_format = SAMPLEFORMAT_COMPLEXIEEEFP;
                 break;
             case DataType::U4:
@@ -564,7 +581,7 @@ namespace {
                 *sample_format = SAMPLEFORMAT_UINT;
                 break;
             case DataType::CI16:
-                *bits_per_sample = 16;
+                *bits_per_sample = 32;
                 *sample_format = SAMPLEFORMAT_COMPLEXINT;
                 break;
             default:
@@ -605,13 +622,14 @@ namespace noa::io {
             Vec<f32, 2> pixel_size{}; // hw angpix
             {
                 u16 resolution_unit{}; // 1: no units, 2: inch, 3: cm
-                const auto has_resolution = TIFFGetField(tiff, TIFFTAG_XRESOLUTION, &pixel_size[1]);
+                Vec<f32, 2> resolution{}; // hw
+                const auto has_resolution = TIFFGetField(tiff, TIFFTAG_XRESOLUTION, &resolution[1]);
                 TIFFGetFieldDefaulted(tiff, TIFFTAG_RESOLUTIONUNIT, &resolution_unit);
-                if (resolution_unit > 1 and has_resolution) {
-                    if (not TIFFGetField(tiff, TIFFTAG_YRESOLUTION, pixel_size.data()))
-                        pixel_size[0] = pixel_size[1];
+                if (resolution_unit > 1 and has_resolution) { // otherwise, the pixel size is not set
+                    if (not TIFFGetField(tiff, TIFFTAG_YRESOLUTION, resolution.data()))
+                        resolution[0] = resolution[1];
                     const auto scale = resolution_unit == 2 ? 2.54e8f : 1.00e8f; // to angpix
-                    pixel_size = scale / pixel_size;
+                    pixel_size = scale / resolution;
                 }
             }
 
@@ -624,7 +642,8 @@ namespace noa::io {
                 ::TIFFGetFieldDefaulted(tiff, TIFFTAG_BITSPERSAMPLE, &bits_per_sample);
                 ::TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLEFORMAT, &sample_format);
                 ::TIFFGetFieldDefaulted(tiff, TIFFTAG_PLANARCONFIG, &planar_config);
-                check(s_error_buffer.empty(), "Could not read fields of directory {}. {}", n_directories, s_error_buffer);
+                if (not s_error_buffer.empty())
+                    panic("Could not read fields of directory {}. {}", n_directories, tiff_take_error());
                 check(planar_config == PLANARCONFIG_CONTIG, "Separate planes are not supported. Should be contiguous ");
                 check(photometry <= 2, "Photometry are not supported. Should be bi-level or grayscale");
                 check(sample_per_pixel == 1, "Samples per pixel should be 1, but got {}", sample_per_pixel);
@@ -679,7 +698,8 @@ namespace noa::io {
             }
             ++n_directories;
         }
-        check(s_error_buffer.empty(), "Error occurred while reading directories. {}", s_error_buffer);
+        if (not s_error_buffer.empty())
+            panic("Error occurred while reading directories. {}", tiff_take_error());
         m_shape[0] = n_directories;
 
         // Extract the compression.
@@ -758,7 +778,8 @@ namespace noa::io {
                 ::TIFFClose(static_cast<::TIFF*>(tiff));
                 tiff = nullptr;
             }
-            check(s_error_buffer.empty(), fmt::runtime(s_error_buffer));
+            if (not s_error_buffer.empty())
+                panic("{}", tiff_take_error());
         }
     }
 
@@ -793,76 +814,89 @@ namespace noa::io {
         std::unique_ptr<std::byte[]> buffer;
         tsize_t current_strip_size{};
 
+        // An exception leaving the parallel region would terminate the program, so save it and throw after the loop.
+        std::exception_ptr exception;
+
         #pragma omp parallel for num_threads(n_threads) default(shared) private(buffer) firstprivate(current_strip_size)
         for (isize slice = start; slice < end; ++slice) {
+            try {
             #ifdef NOA_ENABLE_OPENMP
-            // Check that OpenMP launched the correct number of threads, otherwise it's a segfault...
-            const i32 tid = omp_get_thread_num();
-            check(tid < n_threads);
-            auto tiff = static_cast<::TIFF*>(m_handles[static_cast<usize>(tid)].second);
+                // Check that OpenMP launched the correct number of threads, otherwise it's a segfault...
+                const i32 tid = omp_get_thread_num();
+                check(tid < n_threads);
+                auto tiff = static_cast<::TIFF*>(m_handles[static_cast<usize>(tid)].second);
             #else
-            auto tiff = static_cast<::TIFF*>(m_handles[0].second);
+                auto tiff = static_cast<::TIFF*>(m_handles[0].second);
             #endif
-            check(::TIFFSetDirectory(tiff, static_cast<tdir_t>(slice)));
+                if (not ::TIFFSetDirectory(tiff, static_cast<tdir_t>(slice)))
+                    panic("Could not read the directory of slice={}. {}", slice, tiff_take_error());
 
-            // Allocate enough memory to store decoded strip.
-            const tsize_t strip_size = ::TIFFStripSize(tiff);
-            if (strip_size > current_strip_size) {
-                buffer = std::make_unique<Byte[]>(safe_cast<usize>(strip_size));
-                current_strip_size = strip_size;
-            }
-
-            isize row_offset = 0;
-            for (tstrip_t strip = 0; strip < ::TIFFNumberOfStrips(tiff); ++strip) {
-                // TIFF-decode the strip.
-                const isize n_bytes = ::TIFFReadEncodedStrip(tiff, strip, buffer.get(), strip_size);
-                check(n_bytes != -1,
-                      "An error occurred while reading slice={}, strip={}. {}",
-                      slice, strip, s_error_buffer);
-
-                // Convert the n_bytes read to number n_rows.
-                // Note that the last strip may have fewer rows than the others.
-                const auto n_bytes_per_element = m_dtype.n_bytes(1);
-                check(is_multiple_of(n_bytes, n_bytes_per_element));
-                const auto n_elements = n_bytes / n_bytes_per_element;
-                check(is_multiple_of(n_elements, m_shape[2]));
-                const auto n_rows = n_elements / m_shape[2];
-
-                // Convert and transfer to the output.
-                auto decode_options = DecodeOptions{.clamp = clamp, .endian_swap = false, .n_threads = 1};
-                if constexpr (std::same_as<T, std::byte> and N == 3) {
-                    io::decode(
-                        Span(buffer.get(), n_bytes), m_dtype,
-                        output.subregion(slice, Slice{row_offset, row_offset + n_rows}).as_1d(), output_dtype,
-                        decode_options
-                    );
-                } else {
-                    io::decode(
-                        Span(buffer.get(), n_bytes), m_dtype,
-                        output.subregion(slice, 0, Slice{row_offset, row_offset + n_rows}),
-                        decode_options
-                    );
+                // Allocate enough memory to store decoded strip.
+                const tsize_t strip_size = ::TIFFStripSize(tiff);
+                if (strip_size > current_strip_size) {
+                    buffer = std::make_unique<Byte[]>(safe_cast<usize>(strip_size));
+                    current_strip_size = strip_size;
                 }
-                row_offset += n_rows;
-            }
 
-            // The origin must be in the bottom-left corner.
-            u16 orientation{};
-            ::TIFFGetFieldDefaulted(tiff, TIFFTAG_ORIENTATION, &orientation);
-            if (orientation == ORIENTATION_TOPLEFT) { // this is the default
-                if constexpr (std::same_as<T, std::byte> and N == 3) {
-                    flip_rows_(output[slice]);
-                } else {
-                    if (output.stride(0) == 1)
-                        flip_rows_(output.subregion(slice).filter(2, 3).as_contiguous());
-                    else
-                        flip_rows_(output.subregion(slice).filter(2, 3));
+                isize row_offset = 0;
+                for (tstrip_t strip = 0; strip < ::TIFFNumberOfStrips(tiff); ++strip) {
+                    // TIFF-decode the strip.
+                    const isize n_bytes = ::TIFFReadEncodedStrip(tiff, strip, buffer.get(), strip_size);
+                    if (n_bytes == -1) {
+                        panic("An error occurred while reading slice={}, strip={}. {}",
+                              slice, strip, tiff_take_error());
+                    }
+
+                    // Convert the n_bytes read to number n_rows.
+                    // Note that the last strip may have fewer rows than the others.
+                    const auto n_bytes_per_element = m_dtype.n_bytes(1);
+                    check(is_multiple_of(n_bytes, n_bytes_per_element));
+                    const auto n_elements = n_bytes / n_bytes_per_element;
+                    check(is_multiple_of(n_elements, m_shape[2]));
+                    const auto n_rows = n_elements / m_shape[2];
+
+                    // Convert and transfer to the output.
+                    auto decode_options = DecodeOptions{.clamp = clamp, .endian_swap = false, .n_threads = 1};
+                    if constexpr (std::same_as<T, std::byte> and N == 3) {
+                        io::decode(
+                            Span(buffer.get(), n_bytes), m_dtype,
+                            output.subregion(slice, Slice{row_offset, row_offset + n_rows}).as_1d(), output_dtype,
+                            decode_options
+                        );
+                    } else {
+                        io::decode(
+                            Span(buffer.get(), n_bytes), m_dtype,
+                            output.subregion(slice, 0, Slice{row_offset, row_offset + n_rows}),
+                            decode_options
+                        );
+                    }
+                    row_offset += n_rows;
                 }
-            } else if (orientation != ORIENTATION_BOTLEFT) {
-                panic("The orientation of the slice {} is not supported. "
-                      "The origin should be at the bottom left (fastest) or top left", slice);
+
+                // The origin must be in the bottom-left corner.
+                u16 orientation{};
+                ::TIFFGetFieldDefaulted(tiff, TIFFTAG_ORIENTATION, &orientation);
+                if (orientation == ORIENTATION_TOPLEFT) { // this is the default
+                    if constexpr (std::same_as<T, std::byte> and N == 3) {
+                        flip_rows_(output[slice]);
+                    } else {
+                        if (output.stride(0) == 1)
+                            flip_rows_(output.subregion(slice).filter(2, 3).as_contiguous());
+                        else
+                            flip_rows_(output.subregion(slice).filter(2, 3));
+                    }
+                } else if (orientation != ORIENTATION_BOTLEFT) {
+                    panic("The orientation of the slice {} is not supported. "
+                          "The origin should be at the bottom left (fastest) or top left", slice);
+                }
+            } catch (...) {
+                #pragma omp critical
+                if (not exception)
+                    exception = std::current_exception();
             }
         }
+        if (exception)
+            std::rethrow_exception(exception);
     }
 
     template<typename T>
@@ -968,7 +1002,7 @@ namespace noa::io {
         isize n_strips = divide_up(isize{m_shape[1]}, n_rows_per_strip);
         if (n_strips > 4096) {
             n_rows_per_strip *= (1 + m_shape[1] / 4096);
-            n_strips = divide_up(n_rows_per_strip, isize{m_shape[1]});
+            n_strips = divide_up(isize{m_shape[1]}, n_rows_per_strip);
         }
 
         const isize bytes_per_strip = n_rows_per_strip * n_bytes_per_row;
@@ -1016,26 +1050,31 @@ namespace noa::io {
 
             isize irow{};
             for (tstrip_t strip = 0; strip < n_strips; ++strip) {
+                // The last strip stops at the end of the image.
+                const isize n_rows = std::min(n_rows_per_strip, isize{m_shape[1]} - irow);
+                const isize n_bytes = n_rows * n_bytes_per_row;
                 if constexpr (std::same_as<T, std::byte> and N == 3) {
                     io::encode(
-                        input.subregion(slice, Slice{irow, irow + n_rows_per_strip}).as_1d(), input_dtype,
-                        Span(buffer.get(), bytes_per_strip), m_dtype,
+                        input.subregion(slice, Slice{irow, irow + n_rows}).as_1d(), input_dtype,
+                        Span(buffer.get(), n_bytes), m_dtype,
                         EncodeOptions{.clamp = clamp, .endian_swap = false, .n_threads = 1}
                     );
                 } else {
                     io::encode(
-                        input.subregion(slice, 0, Slice{irow, irow + n_rows_per_strip}),
-                        Span(buffer.get(), bytes_per_strip), m_dtype,
+                        input.subregion(slice, 0, Slice{irow, irow + n_rows}),
+                        Span(buffer.get(), n_bytes), m_dtype,
                         EncodeOptions{.clamp = clamp, .endian_swap = false, .n_threads = 1}
                     );
                 }
-                check(::TIFFWriteEncodedStrip(tiff, strip, buffer.get(), static_cast<tmsize_t>(bytes_per_strip)) != -1,
-                      "An error occurred while writing slice={}, strip={}. {}",
-                      slice, strip, s_error_buffer);
+                if (::TIFFWriteEncodedStrip(tiff, strip, buffer.get(), static_cast<tmsize_t>(n_bytes)) == -1) {
+                    panic("An error occurred while writing slice={}, strip={}. {}",
+                          slice, strip, tiff_take_error());
+                }
 
-                irow += n_rows_per_strip;
+                irow += n_rows;
             }
-            check(::TIFFWriteDirectory(tiff), "Failed to write slice={}, {}", slice, s_error_buffer);
+            if (not ::TIFFWriteDirectory(tiff))
+                panic("Failed to write slice={}, {}", slice, tiff_take_error());
             current_directory += 1;
         }
     }

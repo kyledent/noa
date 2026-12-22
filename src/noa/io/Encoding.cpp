@@ -214,6 +214,9 @@ namespace {
         const i32 io_threads = 1;
         const i32 encode_threads = std::clamp(n_threads - 1, 1, 6);
 
+        // An exception leaving the parallel region would terminate the program, so save the status and throw after it.
+        bool is_success = true;
+
         #pragma omp parallel num_threads(io_threads + encode_threads)
         #pragma omp single
         {
@@ -269,18 +272,20 @@ namespace {
                 if (n_bytes_to_write > 0) {
                     isize prev_chunk_bytes = std::min(N_BYTES_PER_CHUNK, n_bytes - (encoding_offset - N_BYTES_PER_CHUNK));
                     usize bytes_written = std::fwrite(alternative_buffer, 1, static_cast<usize>(prev_chunk_bytes), output);
-                    check(bytes_written == static_cast<usize>(prev_chunk_bytes), "Write failed");
+                    is_success = bytes_written == static_cast<usize>(prev_chunk_bytes);
                 }
 
                 // Wait for the encoding task and prepare next iteration.
                 #pragma omp taskwait
+                if (not is_success)
+                    break;
 
                 current_byte_offset += n_bytes_to_encode;
                 isize next_bytes_to_encode = std::min(N_BYTES_PER_CHUNK, n_bytes - current_byte_offset);
                 if (next_bytes_to_encode == 0) {
                     // Encoding is all done, this is the last iteration, so write the encoded chunk.
                     usize bytes_written = std::fwrite(encoding_buffer, 1, static_cast<usize>(n_bytes_to_encode), output);
-                    check(bytes_written == static_cast<usize>(n_bytes_to_encode), "Write failed");
+                    is_success = bytes_written == static_cast<usize>(n_bytes_to_encode);
                 }
 
                 std::swap(active_buffer, alternative_buffer);
@@ -288,6 +293,7 @@ namespace {
                 n_elements_to_encode = n_bytes_to_encode / N_BYTES_PER_ELEMENT;
             }
         }
+        check(is_success, "Write failed");
     }
 
     template<typename Input, typename Output, usize N, StridesTraits S>
@@ -314,6 +320,9 @@ namespace {
         const i32 io_threads = 1;
         const i32 decode_threads = std::clamp(n_threads - 1, 1, 6);
 
+        // An exception leaving the parallel region would terminate the program, so save the status and throw after it.
+        bool is_success = true;
+
         #pragma omp parallel num_threads(io_threads + decode_threads)
         #pragma omp single
         {
@@ -325,9 +334,9 @@ namespace {
             isize n_bytes_to_read = std::min(N_BYTES_PER_CHUNK, n_bytes - current_byte_offset);
             isize n_elements_to_read = n_bytes_to_read / N_BYTES_PER_ELEMENT;
             usize bytes_read = std::fread(active_buffer, 1, static_cast<usize>(n_bytes_to_read), input);
-            check(bytes_read == static_cast<usize>(n_bytes_to_read), "Read failed");
+            is_success = bytes_read == static_cast<usize>(n_bytes_to_read);
 
-            while (n_bytes_to_read > 0) {
+            while (is_success and n_bytes_to_read > 0) {
                 // Prepare and launch the decoding task.
                 char* decoding_buffer = active_buffer;
                 isize decoding_offset = current_byte_offset;
@@ -369,7 +378,7 @@ namespace {
                 isize next_bytes_to_read = std::min(N_BYTES_PER_CHUNK, n_bytes - current_byte_offset);
                 if (next_bytes_to_read > 0) {
                     usize next_read = std::fread(alternative_buffer, 1, static_cast<usize>(next_bytes_to_read), input);
-                    check(next_read == static_cast<usize>(next_bytes_to_read), "Read failed");
+                    is_success = next_read == static_cast<usize>(next_bytes_to_read);
                 }
 
                 // Wait for the decoding task and prepare next iteration.
@@ -379,6 +388,7 @@ namespace {
                 n_elements_to_read = n_bytes_to_read / N_BYTES_PER_ELEMENT;
             }
         }
+        check(is_success, "Read failed");
     }
 
 #if defined(NOA_COMPILER_GCC) || defined(NOA_COMPILER_CLANG)

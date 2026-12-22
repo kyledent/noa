@@ -92,6 +92,9 @@ namespace noa::inline types {
 
         /// Sets the amount of reserved memory in bytes by the device memory pool to hold onto before trying to
         /// release memory back to the OS. Defaults to 0 bytes (i.e. stream synchronization frees the cached memory).
+        /// \note With the default, functions allocating a temporary buffer pay for a new device allocation, about 0.6ms,
+        ///       every time they are called after a synchronization. This matters if small arrays are processed one by
+        ///       one, with a synchronization after each call.
         /// \note This has no effect on the CPU.
         void set_cache_threshold(usize threshold_bytes) const {
             if (is_gpu()) {
