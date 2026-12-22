@@ -1071,6 +1071,13 @@ namespace noa::xform::details {
         check(output.shape() == output_shape.rfft(),
               "The shape of the rfft output does not match the logical shape. Got output:shape={} and shape_rfft={}",
               output.shape(), output_shape.rfft());
+        // The input batches are broadcast to the output, except for the rasterization since it loops through the input.
+        for (usize i{}; i < N - 3; ++i) {
+            check(input_shape[i] == output_shape[i] or
+                  (DIRECTION != FourierProjectionType::INSERT_RASTERIZE and input_shape[i] == 1),
+                  "The batch axes are not compatible, got input:shape={} and output:shape={}",
+                  input_shape, output_shape);
+        }
 
         auto check_input = [&]<typename T>(const T& array, std::string_view name) {
             if constexpr (nt::array<T> or nt::texture<T>) {

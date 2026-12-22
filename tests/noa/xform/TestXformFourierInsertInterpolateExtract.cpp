@@ -91,7 +91,7 @@ TEMPLATE_TEST_CASE("xform::insert_and_extract_central_slices_3d, texture/remap",
     if (Device::is_any_gpu())
         devices.emplace_back("gpu");
 
-    constexpr auto input_slice_shape = Shape4{10, 2, 256, 256};
+    constexpr auto input_slice_shape = Shape4{3, 2, 256, 256};
     constexpr auto output_slice_shape = Shape4{3, 2, 256, 256};
 
     auto input_inv_rotation_matrices = noa::empty<Mat33<f32>>(input_slice_shape.pop_back<2>());
@@ -281,6 +281,42 @@ TEST_CASE("xform::insert_and_extract_central_slices_3d, weight/multiplicity", "[
         noa::signal::lowpass_2d<"hc2hc">(output_slice_fft0, output_slice_fft0, input_slice_shape, {.cutoff = 0.49, .width = 0});
         noa::signal::lowpass_2d<"hc2hc">(output_slice_fft1, output_slice_fft1, input_slice_shape, {.cutoff = 0.49, .width = 0});
         REQUIRE(test::allclose_abs_safe(output_slice_fft0, output_slice_fft1, 5e-5));
+    }
+}
+
+TEST_CASE("xform::insert_and_extract_central_slices_3d, batch axes") {
+    std::vector<Device> devices{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    constexpr auto output_slice_shape = Shape4{3, 2, 32, 32};
+    for (auto& device: devices) {
+        const auto stream = StreamGuard(device);
+        const auto options = ArrayOption(device, Allocator::MANAGED);
+        INFO(device);
+
+        const auto run = [&](const Array<f32, 4>& input, const Shape4& input_slice_shape) {
+            const auto input_rotations = noa::empty<Mat33<f32>>(input_slice_shape.pop_back<2>(), options);
+            for (isize i{}; auto& rotation: input_rotations.eval().span_1d())
+                rotation = nx::rotate_y(noa::deg2rad(15.f * static_cast<f32>(i++ % input_slice_shape[1])));
+            const auto output = noa::zeros<f32>(output_slice_shape.rfft(), options);
+            nx::insert_and_extract_central_slices_3d<"hc2hc">(
+                input, {}, input_slice_shape, output, {}, output_slice_shape,
+                {}, input_rotations, {}, Mat33<f32>::eye(1), {.input_windowed_sinc = {0.05, 0.1}});
+            return output;
+        };
+
+        // A batch of one is broadcast.
+        constexpr auto one_batch = Shape4{1, 2, 32, 32};
+        const Array input = noa::random(noa::Uniform{1.f, 2.f}, one_batch.rfft(), options);
+        const Array repeated = noa::empty<f32>(output_slice_shape.rfft(), options);
+        for (isize i{}; i < output_slice_shape[0]; ++i)
+            noa::copy(input, repeated.subregion(noa::Slice{i, i + 1}));
+        REQUIRE(test::allclose_abs(run(input, one_batch), run(repeated, output_slice_shape), 1e-6));
+
+        // Otherwise they should match.
+        constexpr auto four_batches = Shape4{4, 2, 32, 32};
+        REQUIRE_THROWS_AS(run(noa::zeros<f32>(four_batches.rfft(), options), four_batches), noa::Exception);
     }
 }
 
