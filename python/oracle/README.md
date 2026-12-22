@@ -4,8 +4,8 @@ A small C++ program that calls **one noa function** on arrays read from MRC file
 result to MRC files. The Python tests marked `oracle` drive it, so a ported function is compared
 with the C++ library itself and not with a second derivation of what it should do.
 
-**Status: written, not yet built.** No machine available to this work has yet compiled it; the
-first build will need fixing. Until then the `oracle` tests are skipped.
+**Status: in use.** It builds with gcc 14, for the CPU alone and with CUDA 12.8, and the `oracle` tests
+pass against both builds. They are skipped when `NOA_ORACLE` does not name a built binary.
 
 ## Build
 
