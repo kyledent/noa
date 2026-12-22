@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026, Diamond Light Source
-"""Where the kernel of the peak search stops being faster than the array expressions (CuPy).
+"""How many blocks per map the kernels of the peak search should use (CuPy).
 
-    python benchmarks/peak_search_crossover.py [--maps 40] [--size 1024] [--repeats 20]
+    python benchmarks/peak_search_crossover.py [--repeats 200]
 
-For a stack of square maps and a range of maximum lags, times ``cross_correlation_peaks_2d`` with
-the search forced through the kernel and forced through the array expressions (registration radius
-0 and 1), and prints the best time of each. The limit ``_SEARCH_KERNEL_POSITIONS`` is set from this.
+Times ``cross_correlation_peak`` (registration radius 1), with and without a maximum lag, for one
+block per map (one launch) and for several (two launches) of different sizes, and prints the median
+time of each, to the synchronisation. The constants of ``signal/_correlate_gpu.py`` are set from this.
 """
 from __future__ import annotations
 
 import argparse
 import importlib
+import math
 import time
 
 import cupy as cp
@@ -19,43 +20,44 @@ import numpy as np
 
 from noa_python import signal
 
-module = importlib.import_module("noa_python.signal.correlate")
+kernels = importlib.import_module("noa_python.signal._correlate_gpu")
+#: (most positions for one block, positions per block, most blocks)
+SETTINGS = [(1 << 62, 1, 1)] + [(0, per_block, most) for per_block in (1 << 10, 1 << 12, 1 << 14)
+                                for most in (1 << 10, 1 << 12)]
+CASES = [((256, 256), -1.0), ((1024, 1024), 8.0), ((1024, 1024), 20.0), ((1024, 1024), 64.0), ((1024, 1024), 128.0),
+         ((1024, 1024), 256.0), ((1024, 1024), -1.0), ((4096, 4096), -1.0), ((32, 32, 32), -1.0),
+         ((128, 128, 128), 10.0), ((128, 128, 128), 20.0), ((128, 128, 128), -1.0), ((256, 256, 256), -1.0)]
 
 
-def best_time(function, repeats: int) -> float:
-    function()
-    cp.cuda.get_current_stream().synchronize()
+def median_time(function, repeats: int) -> float:
+    stream = cp.cuda.get_current_stream()
     times = []
-    for _ in range(repeats):
+    for i in range(repeats + 10):
         start = time.perf_counter()
         function()
-        cp.cuda.get_current_stream().synchronize()
-        times.append(time.perf_counter() - start)
-    return min(times)
+        stream.synchronize()
+        if i >= 10:
+            times.append(time.perf_counter() - start)
+    return 1e6 * float(np.median(times))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--maps", type=int, default=40)
-    parser.add_argument("--size", type=int, default=1024)
-    parser.add_argument("--repeats", type=int, default=20)
+    parser.add_argument("--repeats", type=int, default=200)
     args = parser.parse_args()
     rng = np.random.default_rng(1)
-    maps = cp.asarray(rng.standard_normal((args.maps, args.size, args.size), dtype=np.float32))
-    print(f"{args.maps} maps of {args.size}^2, float32, layout fc; best of {args.repeats}, in ms")
-    print(f"{'lag':>5s} {'positions':>10s} | {'r=0 kernel':>10s} {'r=0 arrays':>10s} | {'r=1 kernel':>10s} {'r=1 arrays':>10s}")
-    for lag in (8, 16, 32, 64, 96, 128, 181, 256, 362, 511):
-        if 2 * lag + 1 > args.size:
-            continue
+    print("median, in us; columns: one block, then positions per block / most blocks")
+    header = ["one"] + [f"{per >> 10}k/{most}" for _, per, most in SETTINGS[1:]]
+    print(f"{'map':>12s} {'lag':>5s} {'positions':>10s} | " + " ".join(f"{h:>9s}" for h in header))
+    for shape, lag in CASES:
+        x = cp.asarray(rng.standard_normal(shape, dtype=np.float32))
+        n = math.prod(min(2 * int(lag) + 1, s) if lag >= 0 else s for s in shape)
         row = []
-        for radius in (0, 1):
-            for limit in (1 << 62, 0):
-                module._SEARCH_KERNEL_POSITIONS = limit
-                row.append(1e3 * best_time(
-                    lambda: signal.cross_correlation_peaks_2d(
-                        "fc", maps, registration_radius=radius, maximum_lag=(float(lag), float(lag))),
-                    args.repeats))
-        print(f"{lag:5d} {(2 * lag + 1) ** 2:10d} | {row[0]:10.3f} {row[1]:10.3f} | {row[2]:10.3f} {row[3]:10.3f}")
+        for one, per_block, most in SETTINGS:
+            kernels._ONE_BLOCK_POSITIONS, kernels._POSITIONS_PER_BLOCK, kernels._MOST_BLOCKS = one, per_block, most
+            row.append(median_time(lambda: signal.cross_correlation_peak("fc", x, maximum_lag=lag), args.repeats))
+        name = "x".join(map(str, shape))
+        print(f"{name:>12s} {lag:5.0f} {n:10d} | " + " ".join(f"{t:9.1f}" for t in row), flush=True)
 
 
 if __name__ == "__main__":
