@@ -1,5 +1,7 @@
-#include <fstream>
+#include <fcntl.h> // open
+#include <cstdio>
 #include <filesystem>
+#include <fstream>
 
 #include <noa/base/Zip.hpp>
 
@@ -7,6 +9,7 @@
 #include <noa/io/Encoding.hpp>
 #include <noa/io/BinaryFile.hpp>
 
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include "Catch.hpp"
 #include "Utils.hpp"
 
@@ -217,4 +220,41 @@ TEST_CASE("io::expand_user") {
         fs::path expanded = std::string(home_directory) + postfix;
         REQUIRE(raw == expanded);
     }
+}
+
+TEST_CASE("io::encode and decode, file errors are thrown") {
+    // The files are read and written from a parallel region, which exceptions cannot leave.
+    // The file has the right size, but reading from a write-only stream fails, and conversely.
+    const fs::path directory = "test_encoding_errors";
+    fs::remove_all(directory);
+    nio::mkdir(directory);
+    const fs::path filename = directory / "data";
+    const auto n_threads = GENERATE(1, 4);
+    const auto n_elements = GENERATE(as<isize>{}, 1'000, 10'000'000); // less and more than one 32MB chunk
+    INFO("n_threads=" << n_threads << ", n_elements=" << n_elements);
+
+    const auto data = std::make_unique<f32[]>(static_cast<size_t>(n_elements));
+    const auto span = Span<f32, 1>(data.get(), n_elements);
+    const auto dtype = nio::DataType(nio::DataType::F32);
+    std::ofstream(filename, std::ios::binary).close();
+    fs::resize_file(filename, static_cast<std::uintmax_t>(n_elements) * sizeof(f32));
+
+    auto* read_only = std::fopen(filename.c_str(), "rb");
+    REQUIRE(read_only != nullptr);
+    REQUIRE_THROWS_WITH(
+        nio::encode(span.as_const(), read_only, dtype, {.n_threads = n_threads}),
+        Catch::Matchers::ContainsSubstring("Write failed"));
+    std::fclose(read_only);
+
+    const int descriptor = ::open(filename.c_str(), O_WRONLY); // unlike "wb", this keeps the content
+    REQUIRE(descriptor != -1);
+    auto* write_only = ::fdopen(descriptor, "wb");
+    REQUIRE(write_only != nullptr);
+    REQUIRE_THROWS_WITH(
+        nio::decode(write_only, dtype, span, {.n_threads = n_threads}),
+        Catch::Matchers::ContainsSubstring("Read failed"));
+    std::fclose(write_only);
+
+    std::error_code er;
+    fs::remove_all(directory, er);
 }
