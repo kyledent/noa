@@ -612,13 +612,14 @@ namespace noa::io {
             Vec<f32, 2> pixel_size{}; // hw angpix
             {
                 u16 resolution_unit{}; // 1: no units, 2: inch, 3: cm
-                const auto has_resolution = TIFFGetField(tiff, TIFFTAG_XRESOLUTION, &pixel_size[1]);
+                Vec<f32, 2> resolution{}; // hw
+                const auto has_resolution = TIFFGetField(tiff, TIFFTAG_XRESOLUTION, &resolution[1]);
                 TIFFGetFieldDefaulted(tiff, TIFFTAG_RESOLUTIONUNIT, &resolution_unit);
-                if (resolution_unit > 1 and has_resolution) {
-                    if (not TIFFGetField(tiff, TIFFTAG_YRESOLUTION, pixel_size.data()))
-                        pixel_size[0] = pixel_size[1];
+                if (resolution_unit > 1 and has_resolution) { // otherwise, the pixel size is not set
+                    if (not TIFFGetField(tiff, TIFFTAG_YRESOLUTION, resolution.data()))
+                        resolution[0] = resolution[1];
                     const auto scale = resolution_unit == 2 ? 2.54e8f : 1.00e8f; // to angpix
-                    pixel_size = scale / pixel_size;
+                    pixel_size = scale / resolution;
                 }
             }
 
