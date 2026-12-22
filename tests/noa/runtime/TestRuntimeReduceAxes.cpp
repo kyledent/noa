@@ -274,3 +274,48 @@ TEST_CASE("runtime::reduce - argmax/argmin()", "[noa]") {
         }
     }
 }
+
+TEST_CASE("runtime::reduce - axis reductions, accurate") {
+    // The values are offset +/- 1, so the variance is exactly 1. The squares sum up to ~6.5e16: without the
+    // error compensation, a serial f64 sum gives a variance of 2.4.
+    auto devices = std::vector<Device>{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    constexpr f64 OFFSET = 1e6 + 0.1;
+    constexpr auto shape = Shape<isize, 3>{2, 3, 65536};
+    constexpr auto axes = ReduceAxes<3>{.axes = {false, false, true}};
+
+    for (auto& device: devices) {
+        const auto stream = StreamGuard(device);
+        const auto options = ArrayOption{.device = device, .allocator = Allocator::MANAGED};
+        INFO(device);
+
+        const auto data = Array<f64, 3>(shape, options);
+        const auto span = data.span();
+        for (isize i{}; i < shape[0]; ++i)
+            for (isize j{}; j < shape[1]; ++j)
+                for (isize k{}; k < shape[2]; ++k)
+                    span(i, j, k) = OFFSET + (k % 2 ? 1. : -1.);
+
+        const auto check_values = [](const auto& output, f64 expected, f64 epsilon) {
+            for (const auto& value: output.eval().span_1d())
+                REQUIRE_THAT(value, Catch::Matchers::WithinAbs(expected, epsilon));
+        };
+
+        const auto [means_0, l2_norms] = noa::mean_l2_norm(data, axes, {.accurate = true});
+        check_values(means_0, OFFSET, 1e-8);
+        check_values(l2_norms, 256., 0.5);
+
+        const auto [means_1, variances_0] = noa::mean_variance(data, axes, {.accurate = true});
+        check_values(means_1, OFFSET, 1e-8);
+        check_values(variances_0, 1., 1e-2);
+
+        const auto [means_2, stddevs_0] = noa::mean_stddev(data, axes, {.accurate = true});
+        check_values(means_2, OFFSET, 1e-8);
+        check_values(stddevs_0, 1., 1e-2);
+
+        check_values(noa::variance(data, axes, {.accurate = true}), 1., 1e-2);
+        check_values(noa::stddev(data, axes, {.accurate = true}), 1., 1e-2);
+    }
+}

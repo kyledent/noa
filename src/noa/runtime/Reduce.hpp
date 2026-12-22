@@ -549,7 +549,7 @@ namespace noa {
             if (options.accurate) {
                 using sum_error_t = Vec<sum_t, 2>;
                 using sum_sqd_error_t = Vec<sum_sqd_t, 2>;
-                reduce_axes_ewise(
+                return reduce_axes_ewise(
                     NOA_FWD(input),
                     wrap(sum_error_t{}, sum_sqd_error_t{}),
                     wrap(NOA_FWD(means), NOA_FWD(norms)),
@@ -606,14 +606,14 @@ namespace noa {
                     using sum_error_t = Vec<sum_t, 2>;
                     using sum_sqd_error_t = Vec<sum_sqd_t, 2>;
                     if constexpr (HAS_MEAN) {
-                        reduce_axes_ewise(
+                        return reduce_axes_ewise(
                             NOA_FWD(input),
                             wrap(sum_error_t{}, sum_sqd_error_t{}),
                             wrap(NOA_FWD(means), NOA_FWD(variances)),
                             ReduceMeanVarianceKahan<f64, STDDEV>{size, ddof}
                         );
                     } else {
-                        reduce_axes_ewise(
+                        return reduce_axes_ewise(
                             NOA_FWD(input),
                             wrap(sum_error_t{}, sum_sqd_error_t{}),
                             NOA_FWD(variances),
