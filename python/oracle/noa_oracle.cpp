@@ -523,6 +523,30 @@ namespace {
         });
     }
 
+    // Square matrices stored one after the other, row by row, under `key`.
+    template<typename Matrix>
+    [[nodiscard]] auto matrix_of(const Call& call, const char* key, isize index = 0) -> Matrix {
+        constexpr usize SIZE = Matrix::ROWS * Matrix::COLS;
+        const auto values = call.spec[key].as<std::vector<f32>>();
+        if (values.size() < SIZE * static_cast<usize>(index + 1))
+            throw std::runtime_error(std::string(key) + ": too few values");
+        return Matrix::from_pointer(values.data() + SIZE * static_cast<usize>(index));
+    }
+
+    // The same, as an array on the device of the call. With `count`, that many matrices are expected.
+    template<typename Matrix>
+    [[nodiscard]] auto matrices_of(const Call& call, const char* key, isize count = -1) -> Array<Matrix, 1> {
+        constexpr usize SIZE = Matrix::ROWS * Matrix::COLS;
+        const auto values = call.spec[key].as<std::vector<f32>>();
+        const auto n = static_cast<isize>(values.size() / SIZE);
+        if (values.empty() or values.size() % SIZE != 0 or (count >= 0 and n != count))
+            throw std::runtime_error(std::string(key) + ": unexpected number of values");
+        auto matrices = Array<Matrix, 1>(n);
+        for (isize i{}; auto& matrix: matrices.span_1d())
+            matrix = Matrix::from_pointer(values.data() + SIZE * static_cast<usize>(i++));
+        return matrices.to(call.options);
+    }
+
     // direction 0: cartesian (shape) to polar (polar_shape); 1: polar to cartesian. "center" is (y, x).
     void xform_polar(const Call& call, int direction) {
         const auto shape = call.shape("shape");
@@ -546,35 +570,138 @@ namespace {
 
     // input: centred half transforms (hc) of the input slices, logical "shape" (B, 1, H, W); the output is the
     // centred half transforms of the output slices, logical "output_shape" (Bo, 1, Ho, Wo). No weights, no
-    // scaling. "input_rotation" is one inverse rotation and "output_rotations" Bo forward rotations, 9 values
-    // each, row by row in (z, y, x) order. "windowed_sinc" is the first zero of the insertion sinc (cycle/pix).
+    // scaling. "input_rotation" is one inverse rotation, or B of them, and "output_rotations" Bo forward rotations,
+    // 9 values each, row by row in (z, y, x) order. "windowed_sinc" is the first zero of the insertion sinc
+    // (cycle/pix).
+    template<typename T>
     void xform_insert_and_extract_central_slices_3d(const Call& call) {
         const auto in4 = call.shape("shape");
         const auto out4 = call.shape("output_shape");
         const auto in3 = Shape3{in4[0], in4[2], in4[3]};
         const auto out3 = Shape3{out4[0], out4[2], out4[3]};
-        const auto in_values = call.spec["input_rotation"].as<std::vector<f32>>();
-        const auto out_values = call.spec["output_rotations"].as<std::vector<f32>>();
-        if (in_values.size() != 9 or out_values.size() != static_cast<usize>(9 * out3[0]))
-            throw std::runtime_error("xform.insert_and_extract_central_slices_3d: 9 values per rotation are expected");
-        const auto input_rotation = Mat33<f32>::from_pointer(in_values.data());
-        auto output_rotations = Array<Mat33<f32>, 1>(out3[0]);
-        for (isize i{}; auto& matrix: output_rotations.span_1d())
-            matrix = Mat33<f32>::from_pointer(out_values.data() + 9 * i++);
-        const auto device_rotations = output_rotations.to(call.options);
+        const auto input_rotations = matrices_of<Mat33<f32>>(call, "input_rotation");
+        const auto output_rotations = matrices_of<Mat33<f32>>(call, "output_rotations", out3[0]);
+        if (input_rotations.n_elements() != 1 and input_rotations.n_elements() != in3[0])
+            throw std::runtime_error("input_rotation should hold one rotation, or one per input slice");
         const auto options = nx::InsertAndExtractCentralSlicesOptions{
             .input_windowed_sinc = {f64_or(call, "windowed_sinc", -1)},
             .fftfreq_cutoff = f64_or(call, "fftfreq_cutoff", 0.5),
         };
-        const auto input = call.read<f32>(0, in4.rfft());
+        const auto input = call.read<T>(0, in4.rfft());
+        const auto launch = [&](const auto& input_rotation) {
+            execute_on(call, input, [&](const auto& x) {
+                auto output = call.out<T>(out4.rfft());
+                nx::insert_and_extract_central_slices_3d<"hc2hc">(
+                    x.reshape(in3.rfft()), {}, in3,
+                    output.reshape(out3.rfft()), {}, out3,
+                    {}, input_rotation,
+                    {}, output_rotations,
+                    options);
+                return output;
+            });
+        };
+        if (input_rotations.n_elements() == 1)
+            launch(matrix_of<Mat33<f32>>(call, "input_rotation"));
+        else
+            launch(input_rotations);
+    }
+
+    // The three operations below take complex64 centred half transforms (hc2hc), without weights or scaling.
+    // "shape" is the logical shape of the input and "output_shape" that of the output: slices are (N, 1, H, W) and
+    // volumes (1, D, H, W). "rotations": N matrices, 9 values each, row by row in (z, y, x) order: inverse rotations
+    // for the insertion, forward ones for the rasterisation and the extraction, as in the library.
+    // The insertions add to the volume, so it is set to zero first, inside the timed region.
+    void xform_insert_central_slices_3d(const Call& call, bool rasterize) {
+        const auto in4 = call.shape("shape");
+        const auto out4 = call.shape("output_shape");
+        const auto slices = Shape3{in4[0], in4[2], in4[3]};
+        const auto volume = Shape3{out4[1], out4[2], out4[3]};
+        const auto rotations = matrices_of<Mat33<f32>>(call, "rotations", slices[0]);
+        const auto cutoff = f64_or(call, "fftfreq_cutoff", 0.5);
+        const auto input = call.read<c32>(0, in4.rfft());
         execute_on(call, input, [&](const auto& x) {
-            auto output = call.out<f32>(out4.rfft());
-            nx::insert_and_extract_central_slices_3d<"hc2hc">(
-                x.reshape(in3.rfft()), {}, in3,
-                output.reshape(out3.rfft()), {}, out3,
-                {}, input_rotation,
-                {}, device_rotations,
-                options);
+            auto output = call.out<c32>(out4.rfft());
+            noa::fill(output, c32{});
+            if (rasterize)
+                nx::rasterize_central_slices_3d<"hc2hc">(
+                    x.reshape(slices.rfft()), {}, slices, output.reshape(volume.rfft()), {}, volume,
+                    {}, rotations, {.fftfreq_cutoff = cutoff});
+            else
+                nx::insert_central_slices_3d<"hc2hc">(
+                    x.reshape(slices.rfft()), {}, slices, output.reshape(volume.rfft()), {}, volume,
+                    {}, rotations,
+                    {.windowed_sinc = {f64_or(call, "windowed_sinc", -1)}, .fftfreq_cutoff = cutoff});
+            return output;
+        });
+    }
+
+    void xform_extract_central_slices_3d(const Call& call) {
+        const auto in4 = call.shape("shape");
+        const auto out4 = call.shape("output_shape");
+        const auto volume = Shape3{in4[1], in4[2], in4[3]};
+        const auto slices = Shape3{out4[0], out4[2], out4[3]};
+        const auto rotations = matrices_of<Mat33<f32>>(call, "rotations", slices[0]);
+        const auto input = call.read<c32>(0, in4.rfft());
+        execute_on(call, input, [&](const auto& x) {
+            auto output = call.out<c32>(out4.rfft());
+            nx::extract_central_slices_3d<"hc2hc">(
+                x.reshape(volume.rfft()), {}, volume, output.reshape(slices.rfft()), {}, slices,
+                {}, rotations, {.fftfreq_cutoff = f64_or(call, "fftfreq_cutoff", 0.5)});
+            return output;
+        });
+    }
+
+    // Real-space projections of float32 arrays. Images are (N, 1, H, W) and volumes (1, D, H, W). "matrices": one 4x4
+    // affine matrix per image, 16 values each, row by row in (z, y, x) order: volume to image for the backward
+    // projection, image to volume for the forward one. "window": the size of the projection window.
+    void xform_backward_project_3d(const Call& call) {
+        const auto in4 = call.shape("shape");
+        const auto out4 = call.shape("output_shape");
+        const auto matrices = matrices_of<Mat44<f32>>(call, "matrices", in4[0]);
+        const auto options = nx::ProjectionOptions{.interp = interp_or(call, "linear")};
+        const auto input = call.read<f32>(0, in4);
+        execute_on(call, input, [&](const auto& x) {
+            auto output = call.out<f32>(out4);
+            nx::backward_project_3d(x.reshape(Shape3{in4[0], in4[2], in4[3]}),
+                                    output.reshape(Shape3{out4[1], out4[2], out4[3]}), matrices, options);
+            return output;
+        });
+    }
+
+    void xform_forward_project_3d(const Call& call) {
+        const auto in4 = call.shape("shape");
+        const auto out4 = call.shape("output_shape");
+        const auto matrices = matrices_of<Mat44<f32>>(call, "matrices", out4[0]);
+        const auto window = call.spec["window"].as<isize>();
+        const auto options = nx::ProjectionOptions{.interp = interp_or(call, "linear")};
+        const auto input = call.read<f32>(0, in4);
+        execute_on(call, input, [&](const auto& x) {
+            auto output = call.out<f32>(out4);
+            nx::forward_project_3d(x.reshape(Shape3{in4[1], in4[2], in4[3]}),
+                                   output.reshape(Shape3{out4[0], out4[2], out4[3]}), matrices, window, options);
+            return output;
+        });
+    }
+
+    // input: float32, "shape". "rank" 1, 2 or 3; "window_size"; "border": zero or reflect (the default).
+    void signal_median_filter(const Call& call) {
+        const auto shape = call.shape("shape");
+        const auto rank = call.rank();
+        const auto options = ns::MedianFilterOptions{
+            .window_size = call.spec["window_size"].as<i32>(),
+            .border = border_of(call.spec["border"] ? call.spec["border"].as<std::string>() : "reflect"),
+        };
+        const auto input = call.read<f32>(0, shape);
+        execute_on(call, input, [&](const auto& x) {
+            auto output = call.out<f32>(shape);
+            if (rank == 1)
+                ns::median_filter_1d(x, output, options);
+            else if (rank == 2)
+                ns::median_filter_2d(x, output, options);
+            else if (rank == 3)
+                ns::median_filter_3d(x, output, options);
+            else
+                throw std::runtime_error("signal.median_filter: rank should be 1, 2 or 3");
             return output;
         });
     }
@@ -666,6 +793,23 @@ namespace {
         };
         const auto want_weights = call.spec["quantity"] and call.spec["quantity"].as<std::string>() == "weights";
         const auto input = call.read<f32>(0, shape.rfft());
+        if (call.preallocate) { // both outputs are allocated once; the library zeroes the weights itself
+            if (want_weights)
+                throw std::runtime_error("xform.rotational_average: no preallocated form for the weights");
+            auto weights = noa::empty<f32>(Shape4{shape[0], 1, 1, n_shells}, call.options);
+            execute_on(call, input, [&](const auto& x) {
+                auto output = call.out<f32>(Shape4{shape[0], 1, 1, n_shells});
+                if (call.rank() == 3) {
+                    const auto shells = Shape<isize, 2>{shape[0], n_shells};
+                    nx::rotational_average<"h2h">(x, shape, output.reshape(shells), weights.reshape(shells), options);
+                } else {
+                    const auto shells = Shape<isize, 3>{shape[0], 1, n_shells};
+                    nx::rotational_average<"h2h">(x, shape, output.reshape(shells), weights.reshape(shells), options);
+                }
+                return output;
+            });
+            return;
+        }
         if (call.rank() == 3) {
             execute_on(call, input, [&](const auto& x) {
                 auto output = noa::empty<f32, 2>({shape[0], n_shells}, call.options);
@@ -842,7 +986,15 @@ namespace {
         if (op == "xform.polar2cartesian") return xform_polar(call, 1);
         if (op == "xform.transform_spectrum") return xform_transform_spectrum(call);
         if (op == "xform.spectrum2polar") return xform_spectrum2polar(call);
-        if (op == "xform.insert_and_extract_central_slices_3d") return xform_insert_and_extract_central_slices_3d(call);
+        if (op == "xform.insert_and_extract_central_slices_3d")
+            return call.is_complex() ? xform_insert_and_extract_central_slices_3d<c32>(call)
+                                     : xform_insert_and_extract_central_slices_3d<f32>(call);
+        if (op == "xform.insert_central_slices_3d") return xform_insert_central_slices_3d(call, false);
+        if (op == "xform.rasterize_central_slices_3d") return xform_insert_central_slices_3d(call, true);
+        if (op == "xform.extract_central_slices_3d") return xform_extract_central_slices_3d(call);
+        if (op == "xform.backward_project_3d") return xform_backward_project_3d(call);
+        if (op == "xform.forward_project_3d") return xform_forward_project_3d(call);
+        if (op == "signal.median_filter") return signal_median_filter(call);
         if (op == "xform.rotational_average") return xform_rotational_average(call);
         throw std::runtime_error("unknown op: " + op);
     }
@@ -869,6 +1021,10 @@ int main(int argc, char* argv[]) {
         if (allocator != "managed" and allocator != "device")
             throw std::runtime_error("unknown allocator: " + allocator);
         call.options = ArrayOption(Device(call.device), allocator == "device" ? Allocator::DEFAULT : Allocator::MANAGED);
+        // By default the memory pool of a GPU gives its free memory back at every synchronisation, thus after every
+        // timed call. "cache_threshold" is the number of bytes that it keeps instead.
+        if (call.spec["cache_threshold"])
+            call.options.device.set_cache_threshold(call.spec["cache_threshold"].as<usize>());
         const auto output = call.spec["output"] ? call.spec["output"].as<std::string>() : std::string("allocate");
         if (output != "allocate" and output != "preallocate")
             throw std::runtime_error("unknown output: " + output);

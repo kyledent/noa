@@ -274,3 +274,115 @@ def test_insert_and_extract_rotation_matches_noa(xp, tmp_path, capsys):
     # the larger of the two values. The CPU library and the port agree absolutely; the CUDA library
     # rounds differently and is up to 7.5e-4 away on values of order 100, which the relative test accepts.
     assert (difference <= 1e-4 * np.maximum(1.0, np.maximum(np.abs(got), np.abs(expected)))).all()
+
+
+# -- median filter, real-space projections and central slices ----------------------------------------------------
+
+
+def _rotations(rng, n):
+    """n random rotation matrices, float32, in (z, y, x) order."""
+    from noa_python.xform.quaternion import quaternion2matrix
+
+    q = rng.normal(size=(n, 4))
+    return to_np(quaternion2matrix(q / np.linalg.norm(q, axis=1, keepdims=True))).astype(np.float32)
+
+
+def _tilts(n, shape, inverse=False):
+    """4x4 matrices of n tilts about y through the centre of a (D, H, W) volume, float32."""
+    centre = np.array([s // 2 for s in shape], dtype=np.float64)
+    out = np.zeros((n, 4, 4))
+    for i, angle in enumerate(np.deg2rad(np.linspace(-60, 60, n))):
+        c, s = math.cos(angle), math.sin(angle) * (-1 if inverse else 1)
+        rotation = np.array([[c, 0, -s], [0, 1, 0], [s, 0, c]])
+        out[i, :3, :3], out[i, :3, 3], out[i, 3, 3] = rotation, centre - rotation @ centre, 1
+    return out.astype(np.float32)
+
+
+def _flat(matrices):
+    return [float(v) for v in np.asarray(matrices).ravel()]
+
+
+def _spectrum(rng, shape):
+    """A random centred half spectrum of the logical BDHW shape, complex64."""
+    physical = tuple(shape[:-1]) + (shape[-1] // 2 + 1,)
+    return (rng.normal(size=physical) + 1j * rng.normal(size=physical)).astype(np.complex64)
+
+
+@pytest.mark.parametrize("border", ["zero", "reflect"])
+@pytest.mark.parametrize("shape,rank,window", [
+    ((2, 1, 1, 61), 1, 7), ((2, 1, 40, 45), 2, 5), ((1, 18, 20, 22), 3, 3),
+])
+def test_median_filter_matches_noa(xp, tmp_path, rng, shape, rank, window, border):
+    x = rng.normal(size=shape).astype(np.float32)
+    (expected,), _ = run_oracle(
+        tmp_path, "signal.median_filter", [x], [shape], shape=shape, rank=rank, window_size=window, border=border)
+    got = ns.median_filter(xp.asarray(x), window, rank=rank, border=border)
+    np.testing.assert_array_equal(to_np(got), expected)  # the median is one of the inputs
+
+
+@pytest.mark.parametrize("interp", ["linear", "cubic"])
+def test_backward_project_matches_noa(xp, tmp_path, rng, interp):
+    volume, n = (20, 48, 44), 7
+    images = np.stack([blobs(rng, volume[1:]) for _ in range(n)])
+    matrices = _tilts(n, volume)
+    (expected,), _ = run_oracle(
+        tmp_path, "xform.backward_project_3d", [images[:, None]], [volume], shape=(n, 1) + volume[1:],
+        output_shape=(1,) + volume, matrices=_flat(matrices), interp=interp)
+    got = nx.backward_project_3d(xp.asarray(images), xp.asarray(matrices), volume, interp=interp)
+    assert abs(expected).max() > 1
+    assert_close(to_np(got), expected, 1e-4 * abs(expected).max())
+
+
+@pytest.mark.parametrize("interp", ["linear", "cubic"])
+def test_forward_project_matches_noa(xp, tmp_path, rng, interp):
+    shape, n = (20, 48, 44), 7
+    volume = blobs(rng, shape)
+    matrices = _tilts(n, shape, inverse=True)
+    window = max(nx.forward_projection_window_size(shape, m) for m in matrices)
+    (expected,), _ = run_oracle(
+        tmp_path, "xform.forward_project_3d", [volume[None]], [(n,) + shape[1:]], shape=(1,) + shape,
+        output_shape=(n, 1) + shape[1:], matrices=_flat(matrices), window=window, interp=interp)
+    got = nx.forward_project_3d(xp.asarray(volume), xp.asarray(matrices), window, interp=interp)
+    assert abs(expected).max() > 1
+    assert_close(to_np(got), expected, 1e-4 * abs(expected).max())
+
+
+# The cutoff falls between grid frequencies, so that rounding cannot move an element across it.
+@pytest.mark.parametrize("kind", ["insert", "rasterize", "extract"])
+def test_central_slices_match_noa(xp, tmp_path, rng, kind):
+    from noa_python.xform import fourier_project as fp
+
+    slices, volume, rotations = (9, 32, 32), (32, 32, 32), _rotations(rng, 9)
+    source, target = (volume, slices) if kind == "extract" else (slices, volume)
+
+    def bdhw(shape):
+        return (shape[0], 1) + shape[1:] if shape is slices else (1,) + shape
+
+    x = _spectrum(rng, source)
+    if kind == "rasterize":
+        # noa inserts -value, not conj(value), for a frequency with x < 0: the real part has the wrong sign. The two
+        # are the same for imaginary values, with which everything else is compared.
+        x = (1j * x.imag).astype(np.complex64)
+    (expected,), _ = run_oracle(
+        tmp_path, f"xform.{kind}_central_slices_3d", [x.reshape(bdhw(source)[:3] + (17,))], [target[:2] + (17,)],
+        shape=bdhw(source), output_shape=bdhw(target), rotations=_flat(rotations), fftfreq_cutoff=0.45)
+    got = getattr(fp, f"{kind}_central_slices_3d")(
+        "hc2hc", xp.asarray(x), None, source, target, None, xp.asarray(rotations), fftfreq_cutoff=0.45)
+    assert (expected != 0).mean() > 0.1
+    assert_close(to_np(got), expected, 1e-4 * abs(expected).max())
+
+
+def test_insert_and_extract_with_many_rotations_matches_noa(xp, tmp_path, rng):
+    from noa_python.xform import fourier_project as fp
+
+    source, target = (9, 32, 32), (4, 32, 32)
+    r_in, r_out = _rotations(rng, 9), _rotations(rng, 4)
+    x = _spectrum(rng, source)
+    (expected,), _ = run_oracle(
+        tmp_path, "xform.insert_and_extract_central_slices_3d", [x[:, None]], [(4, 32, 17)], shape=(9, 1, 32, 32),
+        output_shape=(4, 1, 32, 32), input_rotation=_flat(r_in), output_rotations=_flat(r_out), fftfreq_cutoff=0.45)
+    got = fp.insert_and_extract_central_slices_3d(
+        "hc2hc", xp.asarray(x), None, source, target, None, xp.asarray(r_in), None, xp.asarray(r_out),
+        fftfreq_cutoff=0.45)
+    assert (expected != 0).mean() > 0.1
+    assert_close(to_np(got), expected, 1e-4 * abs(expected).max())

@@ -33,7 +33,9 @@ memory; `"device"`: the default allocator of the device, i.e. device memory on a
 ask for it with `NOA_ORACLE_ALLOCATOR=device`), `output` (`"allocate"` by default: every call
 allocates its output; `"preallocate"`: the output is allocated once and every call writes into it
 through the function's out-parameter form, refused for the operations that have none; the tests
-ask for it with `NOA_ORACLE_OUTPUT=preallocate`), `threads` (1 by default), `inputs` and
+ask for it with `NOA_ORACLE_OUTPUT=preallocate`), `cache_threshold` (bytes that the memory pool of
+a GPU keeps at a synchronisation; the library's default is 0, so that a temporary buffer is
+allocated anew in every timed call), `threads` (1 by default), `inputs` and
 `outputs` (lists of MRC paths) and the arguments of the operation. Arrays are 4-D `BDHW`, float32
 (MRC mode 2) or complex64 (mode 4); `dtype` is `"f32"` (default) or `"c32"`. Every shape is a
 list of four integers. An MRC header cannot always carry a 4-D shape, so the spec states the
@@ -68,7 +70,13 @@ CTF or filter itself (float32).
 | `signal.cross_correlation_peak` | `shape`, `rank` (2, 3), `registration_radius`, `maximum_lag` (per axis) | `noa::signal::cross_correlation_peak_2d/3d<"fc2fc">`; writes `rank` coordinates then the value |
 | `xform.cartesian2polar`, `xform.polar2cartesian` | `shape`, `polar_shape`, `center`, `interp`, optional `rho_range`, `phi_range` (`[start, stop, endpoint]`) | `noa::xform::cartesian2polar`, `polar2cartesian` |
 | `xform.transform_spectrum` | `shape`, `matrix` (inverse rotation: 4 or 9 values), optional `shift`, `interp`, `fftfreq_cutoff` | `noa::xform::transform_spectrum_2d/3d<"hc2h">` |
-| `xform.insert_and_extract_central_slices_3d` | `shape` (B, 1, H, W) and `output_shape` (Bo, 1, Ho, Wo) of the slices, `input_rotation` (one inverse rotation, 9 values in `(z, y, x)` order), `output_rotations` (Bo forward rotations, 9 values each), `windowed_sinc`, `fftfreq_cutoff` | `noa::xform::insert_and_extract_central_slices_3d<"hc2hc">`, without weights or scaling; input and output are centred half transforms |
+| `xform.insert_and_extract_central_slices_3d` | `shape` (B, 1, H, W) and `output_shape` (Bo, 1, Ho, Wo) of the slices, `dtype`, `input_rotation` (one inverse rotation, or B, 9 values each in `(z, y, x)` order), `output_rotations` (Bo forward rotations, 9 values each), `windowed_sinc`, `fftfreq_cutoff` | `noa::xform::insert_and_extract_central_slices_3d<"hc2hc">`, without weights or scaling; input and output are centred half transforms |
+| `xform.insert_central_slices_3d` | `shape` (N, 1, H, W) of the slices, `output_shape` (1, D, H, W) of the volume, `rotations` (N inverse rotations, 9 values each), `windowed_sinc`, `fftfreq_cutoff` | `noa::xform::insert_central_slices_3d<"hc2hc">` in a volume set to zero first; complex64 centred half transforms, without weights or scaling |
+| `xform.rasterize_central_slices_3d` | the same with N forward rotations, without `windowed_sinc` | `noa::xform::rasterize_central_slices_3d<"hc2hc">` in a volume set to zero first |
+| `xform.extract_central_slices_3d` | `shape` (1, D, H, W) of the volume, `output_shape` (N, 1, H, W) of the slices, `rotations` (N forward rotations), `fftfreq_cutoff` | `noa::xform::extract_central_slices_3d<"hc2hc">` |
+| `xform.backward_project_3d` | `shape` (N, 1, H, W) of the images, `output_shape` (1, D, H, W) of the volume, `matrices` (N 4x4 matrices, volume to image, 16 values each), `interp` | `noa::xform::backward_project_3d` |
+| `xform.forward_project_3d` | `shape` (1, D, H, W) of the volume, `output_shape` (N, 1, H, W) of the images, `matrices` (N 4x4 matrices, image to volume), `window`, `interp` | `noa::xform::forward_project_3d` |
+| `signal.median_filter` | `shape`, `rank`, `window_size`, `border` (`reflect`, `zero`) | `noa::signal::median_filter_1d/2d/3d` |
 | `runtime.median` | `shape` | `noa::median` of a float32 array; the value is printed, with no output file |
 | `runtime.normalize` | `shape`, `mode` (`min_max`, `mean_std`, `l2`, `mean_l2`), optional `ddof`, optional `axes` (four 0/1 flags, 1 = reduced) | `noa::normalize`, whole array or with `ReduceAxes<4>` |
 | `runtime.extract_subregions` | `shape`, `subregion_shape` (four sizes), `origins` (four integers per subregion), `border`, `cvalue` | `noa::extract_subregions`; the output stacks the subregions along the first axis |
