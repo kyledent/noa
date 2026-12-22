@@ -284,3 +284,59 @@ TEST_CASE("xform::insert_and_extract_central_slices_3d, weight/multiplicity", "[
     }
 }
 
+TEST_CASE("xform::*_central_slices_3d, Ewald sphere curved along one axis") {
+    std::vector<Device> devices{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    constexpr auto slice_shape = Shape3{2, 32, 32};
+    constexpr auto volume_shape = Shape3{32, 32, 32};
+    const auto rotation = nx::euler2matrix(noa::deg2rad(Vec{0.f, 20.f, 0.f}), {.axes = "zyx"});
+
+    for (auto& device: devices) {
+        const auto stream = StreamGuard(device);
+        const auto options = ArrayOption(device, Allocator::MANAGED);
+        INFO(device);
+
+        const Array slices = noa::random(noa::Uniform{1.f, 2.f}, slice_shape.rfft(), options);
+        const Array volume = noa::random(noa::Uniform{1.f, 2.f}, volume_shape.rfft(), options);
+
+        const auto run = [&](const Vec<f64, 2>& ews_radius) {
+            const Array rasterized = noa::zeros<f32>(volume_shape.rfft(), options);
+            nx::rasterize_central_slices_3d<"hc2hc">(
+                slices, {}, slice_shape, rasterized, {}, volume_shape, {}, rotation,
+                nx::RasterizeCentralSlicesWithEWSOptions{.ews_radius = ews_radius});
+
+            const Array inserted = noa::zeros<f32>(volume_shape.rfft(), options);
+            nx::insert_central_slices_3d<"hc2hc">(
+                slices, {}, slice_shape, inserted, {}, volume_shape, {}, rotation,
+                nx::InsertCentralSlicesEWSOptions{.windowed_sinc = {0.05, 0.1}, .ews_radius = ews_radius});
+
+            const Array extracted = noa::zeros<f32>(slice_shape.rfft(), options);
+            nx::extract_central_slices_3d<"hc2hc">(
+                volume, {}, volume_shape, extracted, {}, slice_shape, {}, rotation,
+                nx::ExtractCentralSlicesEWSOptions{.ews_radius = ews_radius});
+
+            const Array both = noa::zeros<f32>(slice_shape.rfft(), options);
+            nx::insert_and_extract_central_slices_3d<"hc2hc">(
+                slices, {}, slice_shape, both, {}, slice_shape,
+                {}, Mat33<f32>::eye(1), {}, rotation,
+                nx::InsertAndExtractCentralSlicesEWSOptions{
+                    .input_windowed_sinc = {0.05, 0.1}, .ews_radius = ews_radius});
+            return std::vector{rasterized, inserted, extracted, both};
+        };
+
+        // A radius of zero is no curvature, like a very large radius.
+        const auto flat = run({0., 0.});
+        for (const auto& [zero, large]: {Pair{Vec{0., 2.}, Vec{1e30, 2.}}, Pair{Vec{2., 0.}, Vec{2., 1e30}}}) {
+            INFO("ews_radius=" << zero[0] << "," << zero[1]);
+            const auto results = run(zero);
+            const auto expected = run(large);
+            for (usize i{}; i < results.size(); ++i) {
+                INFO("function=" << i);
+                CHECK(test::allclose_abs(results[i], expected[i], 1e-5));
+                CHECK_FALSE(test::allclose_abs(results[i], flat[i], 1e-2));
+            }
+        }
+    }
+}

@@ -35,6 +35,16 @@ namespace noa::xform::details {
         (nt::real<InputValue> and nt::empty<OutputValue>) or
         (nt::empty<Input> and nt::empty<Output>);
 
+    // Inverse of the HW Ewald sphere diameters. An axis with a radius of zero has no curvature.
+    template<nt::real Coord>
+    constexpr auto ews_inverse_diameter(const Vec<Coord, 2>& radius) -> Vec<Coord, 2> {
+        Vec<Coord, 2> inverse_diameter{};
+        for (usize i{}; i < 2; ++i)
+            if (radius[i] != 0)
+                inverse_diameter[i] = 1 / (2 * radius[i]);
+        return inverse_diameter;
+    }
+
     // Transforms a 3d fftfreq representing the slice, to its 3d fftfreq in the grid.
     // This is a forward transformation of the frequency, but because it is in Fourier-space,
     // the real-space scaling is inverted.
@@ -221,7 +231,7 @@ namespace noa::xform::details {
             // Using the small-angle approximation, Z = wavelength / 2 * (X^2 + Y^2).
             // See doi:10.1016/S0304-3991(99)00120-5 for a derivation.
             if constexpr (not nt::empty<EWSCurvature>)
-                m_ews_diam_inv = ews_radius != 0 ? 1 / (2 * ews_radius) : EWSCurvature{};
+                m_ews_diam_inv = ews_inverse_diameter(ews_radius);
 
             m_fftfreq_cutoff_sqd = max(fftfreq_cutoff, coord_type{});
             m_fftfreq_cutoff_sqd *= m_fftfreq_cutoff_sqd;
@@ -456,7 +466,7 @@ namespace noa::xform::details {
             // Using the small-angle approximation, Z = wavelength / 2 * (X^2 + Y^2).
             // See doi:10.1016/S0304-3991(99)00120-5 for a derivation.
             if constexpr (not nt::empty<EWSCurvature>)
-                m_ews_diam_inv = ews_radius != 0 ? 1 / (2 * ews_radius) : EWSCurvature{};
+                m_ews_diam_inv = ews_inverse_diameter(ews_radius);
 
             m_fftfreq_cutoff_sqd = max(fftfreq_cutoff, coord_type{});
             m_fftfreq_cutoff_sqd *= m_fftfreq_cutoff_sqd;
@@ -611,7 +621,7 @@ namespace noa::xform::details {
             // Using the small-angle approximation, Z = wavelength / 2 * (X^2 + Y^2).
             // See doi:10.1016/S0304-3991(99)00120-5 for a derivation.
             if constexpr (not nt::empty<EWSCurvature>)
-                m_ews_diam_inv = ews_radius != 0 ? 1 / (2 * ews_radius) : EWSCurvature{};
+                m_ews_diam_inv = ews_inverse_diameter(ews_radius);
 
             m_fftfreq_cutoff_sqd = max(fftfreq_cutoff, coord_type{0});
             m_fftfreq_cutoff_sqd *= m_fftfreq_cutoff_sqd;
@@ -812,7 +822,7 @@ namespace noa::xform::details {
             // Using the small-angle approximation, Z = wavelength / 2 * (X^2 + Y^2).
             // See doi:10.1016/S0304-3991(99)00120-5 for a derivation.
             if constexpr (not nt::empty<EWSCurvature>)
-                m_ews_diam_inv = ews_radius != 0 ? 1 / (2 * ews_radius) : EWSCurvature{};
+                m_ews_diam_inv = ews_inverse_diameter(ews_radius);
 
             m_fftfreq_cutoff_sqd = max(fftfreq_cutoff, coord_type{0});
             m_fftfreq_cutoff_sqd *= m_fftfreq_cutoff_sqd;
@@ -1572,6 +1582,7 @@ namespace noa::xform {
 
         /// HW Ewald sphere radius, in 1/pixels (i.e. pixel_size / wavelength), or Empty.
         /// If negative, the negative curve is computed. If {0,0}, the slices are projections.
+        /// If only one of the two is zero, there is no curvature along that axis.
         /// To have both left and right beams assigned to different values, the function only computes one
         /// "side" of the EWS, as specified by ews_radius. To insert the other side, one has to call the function
         /// a second time with ews_radius * -1.
