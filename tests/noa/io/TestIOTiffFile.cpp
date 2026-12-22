@@ -160,3 +160,33 @@ TEST_CASE("io::ImageFile - TIFF: strips") {
     std::error_code er;
     fs::remove_all(test_dir, er);
 }
+
+TEST_CASE("io::ImageFile - TIFF: a corrupted strip is an error") {
+    const Path test_dir = fs::current_path() / "test_TIFFFile_corrupted";
+    fs::remove_all(test_dir);
+    const Path file0 = test_dir / "file.tif";
+    using TiffFile = nio::BasicImageFile<nio::ImageFileEncoderTiff>;
+
+    constexpr auto shape = Shape<isize, 4>{3, 1, 64, 64};
+    const auto data = std::make_unique<i32[]>(static_cast<size_t>(shape.n_elements()));
+    for (i32 i{}; auto& e: Span(data.get(), shape.n_elements()))
+        e = i++ * 7919;
+    auto file = TiffFile(file0, {.write = true}, {
+        .shape = shape, .spacing = {1., 1., 1.}, .dtype = "i32", .compression = nio::Compression::LZW});
+    file.write_all(Span(data.get(), shape).as_const());
+    file.close();
+
+    { // the first strip starts after the 8 bytes of the header
+        std::fstream stream(file0, std::ios::binary | std::ios::in | std::ios::out);
+        stream.seekp(8).write(std::string(512, '\xff').data(), 512);
+    }
+
+    const auto n_threads = GENERATE(1, 3);
+    INFO("n_threads=" << n_threads);
+    file.open(file0, {.read = true});
+    REQUIRE_THROWS_AS(file.read_all(Span(data.get(), shape), {.n_threads = n_threads}), noa::Exception);
+    file.close();
+
+    std::error_code er;
+    fs::remove_all(test_dir, er);
+}
