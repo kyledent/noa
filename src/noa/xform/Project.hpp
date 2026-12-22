@@ -578,6 +578,8 @@ namespace noa::xform {
                 distance_to_volume_edge[i] = abs(projection_window_center[i] / projection_axis[i]);
 
         const auto index = argmin(distance_to_volume_edge);
+        check(distance_to_volume_edge[index] < std::numeric_limits<f64>::max(),
+              "The projection axis (the first column of the matrix) should not be zero, but got {}", projection_axis);
         const auto projection_window_radius = static_cast<isize>(ceil(distance_to_volume_edge[index]));
         return (projection_window_radius + 1) * 2 + 1;
     }

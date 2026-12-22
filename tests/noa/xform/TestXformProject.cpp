@@ -274,3 +274,7 @@ TEST_CASE("xform::project_3d, broadcast the input batch") {
         }
     }
 }
+
+TEST_CASE("xform::forward_projection_window_size, zero projection axis") {
+    REQUIRE_THROWS(nx::forward_projection_window_size(Shape<isize, 3>{12, 24, 24}, Mat<f64, 3, 4>{}));
+}
