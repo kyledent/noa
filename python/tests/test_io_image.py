@@ -56,7 +56,7 @@ def noa_mrc_header(shape, mode, spacing=(0.0, 0.0, 0.0), stats=None, imod=(0, 0)
         n, m, group = (w, h, b * d), (w, h, d), 401
     sd, sh, sw = (np.float32(s) for s in spacing)
     cell = [float(np.float32(m[0]) * sw), float(np.float32(m[1]) * sh), float(np.float32(m[2]) * sd)]
-    dmin, dmax, dmean, rms = (0.0, -1.0, 2.0, -1.0) if stats is None else stats
+    dmin, dmax, dmean, rms = (0.0, -1.0, -2.0, -1.0) if stats is None else stats
     header = bytearray(1024)
     struct.pack_into("<3i", header, 0, *n)
     struct.pack_into("<i", header, 12, mode)
@@ -92,7 +92,7 @@ def raw_fields(path) -> dict:
 
 
 def write_raw_mrc(path, payload: bytes, n, mode, *, m=None, group=0, order="<", stamp=(68, 68, 0, 0),
-                  cell=None, extended=0, imod=(0, 0), map_order=(1, 2, 3), stats=(0.0, -1.0, 2.0, -1.0)):
+                  cell=None, extended=0, imod=(0, 0), map_order=(1, 2, 3), stats=(0.0, -1.0, -2.0, -1.0)):
     """A hand-made MRC file, for the header cases the module itself never writes."""
     m = n if m is None else m
     cell = tuple(float(v) for v in m) if cell is None else cell
@@ -408,7 +408,7 @@ def test_mrc_layouts(mrc, tmp_path, rng, shape, rank, bdhw):
     assert fields["group"] == (401 if b > 1 and d > 1 else 1 if d > 1 else 0)
     assert fields["m"] == (w, h, d if (b == 1 or d > 1) else 1)
     assert fields["order"] == (1, 2, 3) and fields["angles"] == (90.0, 90.0, 90.0) and fields["extended"] == 0
-    assert fields["stats"] == (0.0, -1.0, 2.0, -1.0)
+    assert fields["stats"] == (0.0, -1.0, -2.0, -1.0)
 
     out, header = nio.read_image(path)
     assert header.shape == bdhw and out.shape == bdhw and np.array_equal(out, a.reshape(bdhw))
@@ -490,7 +490,7 @@ def test_mrc_stats(mrc, tmp_path):
     partial = nio.ImageFileStats(min=-1.0, max=1.0)
     assert partial.has_any() and not partial.has_all()
     nio.write_image(a + 3, path, stats=partial, backup=False)
-    assert raw_fields(path)["stats"] == (0.0, -1.0, 2.0, -1.0)
+    assert raw_fields(path)["stats"] == (0.0, -1.0, -2.0, -1.0)
     assert nio.ImageFile(path).stats == nio.ImageFileStats()
 
 
@@ -643,9 +643,34 @@ def test_mrc_read_unset_spacing_and_stats(mrc, tmp_path):
     write_raw_mrc(path, image.tobytes(), (5, 4, 1), 2, cell=(0.0, 0.0, 0.0))
     file = nio.ImageFile(path)
     assert file.spacing == (0.0, 0.0, 0.0) and not file.stats.has_any()
-    # noa's marker of "not set" is max == -1 and mean == 2; anything else counts as statistics.
-    write_raw_mrc(path, image.tobytes(), (5, 4, 1), 2, stats=(0.0, -1.0, -2.0, -1.0))
-    assert nio.ImageFile(path).stats == nio.ImageFileStats(0.0, -1.0, -2.0, -1.0)
+
+
+# MRC2014: max < min, mean < min(min, max) and rms < 0 mean "not set", each on its own.
+@pytest.mark.parametrize("stored, expected", [
+    ((0.0, -1.0, -2.0, -1.0), (None, None, None, None)),
+    ((0.0, -1.0, 2.0, -1.0), (None, None, None, None)),  # the marker of earlier versions of noa
+    ((0.0, -1.0, 2.0, 0.5), (None, None, None, None)),  # recognised without the rms
+    ((1.0, -1.0, 2.0, -1.0), (None, None, 2.0, None)),  # not that marker: the mean is set
+    ((-2.0, 3.0, 0.5, 1.25), (-2.0, 3.0, 0.5, 1.25)),
+    ((-2.0, 3.0, 0.5, -1.0), (-2.0, 3.0, 0.5, None)),
+    ((-2.0, 3.0, -4.0, 1.25), (-2.0, 3.0, None, 1.25)),
+    ((0.0, -1.0, -2.0, 1.25), (None, None, None, 1.25)),
+    ((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)),
+    ((float("nan"),) * 4, (None, None, None, None)),
+])
+def test_mrc_read_which_stats_are_set(mrc, tmp_path, stored, expected):
+    path = tmp_path / "a.mrc"
+    write_raw_mrc(path, np.arange(20, dtype=np.float32).tobytes(), (5, 4, 1), 2, stats=stored)
+    assert nio.ImageFile(path).stats == nio.ImageFileStats(*expected)
+
+
+# A resolution without a unit is not a pixel size.
+@pytest.mark.parametrize("unit, scale", [(1, 0.0), (2, 2.54e8), (3, 1.0e8)])
+def test_tiff_resolution_unit(tiff, tmp_path, unit, scale):
+    path = tmp_path / "a.tif"
+    tiff.imwrite(path, np.zeros((4, 6), np.float32), photometric="minisblack", metadata=None,
+                 resolution=((10**8, 1), (5 * 10**7, 1)), resolutionunit=unit)
+    assert nio.ImageFile(path).spacing[1:] == pytest.approx((scale / 5e7, scale / 1e8))
 
 
 def test_mrc_read_modes_without_a_numpy_type(mrc, tmp_path):

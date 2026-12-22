@@ -67,7 +67,8 @@ _MRC_MODE_OF = {"i8": 0, "u8": 0, "i16": 1, "f32": 2, "c32": 4, "u16": 6, "f16":
 class ImageFileStats:
     """Statistics of the whole file. ``None`` is "not set" (noa uses sentinel values).
 
-    MRC stores the four of them or none; TIFF stores the minimum and maximum only.
+    MRC files are written with the four of them or none, and may be read with only some of them set.
+    TIFF stores the minimum and maximum only.
     """
 
     min: float | None = None
@@ -326,8 +327,20 @@ def _mrc_read_header(path: str) -> ImageFileHeader:
     if order != (1, 2, 3):
         raise ValueError(f"{path}: map order {order} is not supported, only (1, 2, 3) is")
 
-    unset = stats[1] == -1.0 and stats[2] == 2.0
-    return ImageFileHeader(shape, spacing, dtype, "none", ImageFileStats() if unset else ImageFileStats(*stats))
+    return ImageFileHeader(shape, spacing, dtype, "none", _mrc_stats(*stats))
+
+
+def _mrc_stats(dmin: float, dmax: float, dmean: float, rms: float) -> ImageFileStats:
+    """The statistics that are set. MRC2014: max < min, mean < min(min, max) and rms < 0 mean "not set"."""
+    if (dmin, dmax, dmean) == (0.0, -1.0, 2.0):  # files written by earlier versions of noa and of this package
+        return ImageFileStats()
+    has_range = dmax >= dmin
+    return ImageFileStats(
+        min=dmin if has_range else None,
+        max=dmax if has_range else None,
+        mean=dmean if dmean >= min(dmin, dmax) else None,
+        stddev=rms if rms >= 0 else None,
+    )
 
 
 def _mrc_read_data(path: str, header: ImageFileHeader) -> np.ndarray:
@@ -360,7 +373,7 @@ def _mrc_write(path: str, data: np.ndarray, encoding: str, spacing, stats: Image
     if stats.has_all():
         dmin, dmax, dmean, rms = (float(np.float32(v)) for v in (stats.min, stats.max, stats.mean, stats.stddev))
     else:
-        dmin, dmax, dmean, rms = 0.0, -1.0, 2.0, -1.0  # noa's "not set"
+        dmin, dmax, dmean, rms = 0.0, -1.0, -2.0, -1.0  # MRC2014: not set
 
     sections = data.reshape(b * d, h, w)
     if encoding == "u8":
