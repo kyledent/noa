@@ -216,3 +216,61 @@ TEST_CASE("xform::project_3d, fused", "[asset]") {
 //         noa::write_image(images, path_base / "test_image.mrc");
 //     }
 // }
+
+TEST_CASE("xform::project_3d, broadcast the input batch") {
+    // The images and matrices of one batch are broadcast to the two output batches.
+    auto devices = std::vector<Device>{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    constexpr isize n_images = 3;
+    constexpr auto volume_shape = Shape<isize, 3>{12, 24, 24};
+    constexpr auto center = (volume_shape.vec / 2).as<f64>();
+
+    for (auto device: devices) {
+        INFO(device);
+        const auto stream = StreamGuard(device);
+        const auto options = ArrayOption{.device = device, .allocator = Allocator::MANAGED};
+
+        // The second row is not part of the input: it has different matrices, so that reading it is noticed.
+        const auto buffer = noa::empty<Mat<f64, 2, 4>, 2>({2, n_images}, options);
+        const auto backward_1d = noa::empty<Mat<f64, 2, 4>, 1>(n_images, options);
+        const auto forward_1d = noa::empty<Mat<f64, 3, 4>, 1>(1, options);
+        const auto forward_2d = noa::empty<Mat<f64, 3, 4>, 2>({2, 1}, options);
+        for (isize i{}; i < n_images; ++i) {
+            const auto matrix =
+                nx::translate(center) *
+                nx::affine(nx::rotate_y(noa::deg2rad(static_cast<f64>(i - 1) * 30.))) *
+                nx::translate(-center);
+            backward_1d.span()[i] = matrix.filter_rows(1, 2);
+            buffer.span()(0, i) = matrix.filter_rows(1, 2);
+            buffer.span()(1, i) = (nx::translate(Vec{0., 5., 5.}) * matrix).filter_rows(1, 2);
+        }
+        const auto backward_2d = buffer.subregion(Slice{0, 1});
+        const auto forward_matrix = nx::translate(Vec{0., 0., 0.}).pop_back();
+        forward_1d.span()[0] = forward_matrix;
+        forward_2d.span()(0, 0) = forward_matrix;
+        forward_2d.span()(1, 0) = forward_matrix;
+        const auto window_size = nx::forward_projection_window_size(volume_shape, forward_matrix);
+
+        const auto images = noa::random(noa::Uniform<f32>{0, 1}, Shape<isize, 3>{n_images, 24, 24}, options);
+        const auto images_4d = images.reshape(Shape<isize, 4>{1, n_images, 24, 24});
+
+        const auto expected_volume = noa::empty<f32>(volume_shape, options);
+        const auto volumes = noa::empty<f32, 4>({2, 12, 24, 24}, options);
+        nx::backward_project_3d(images, expected_volume, backward_1d);
+        nx::backward_project_3d(images_4d, volumes, backward_2d);
+
+        const auto expected_image = noa::empty<f32, 3>({1, 24, 24}, options);
+        const auto projections = noa::empty<f32, 4>({2, 1, 24, 24}, options);
+        nx::backward_and_forward_project_3d(images, expected_image, volume_shape, backward_1d, forward_1d, window_size);
+        nx::backward_and_forward_project_3d(images_4d, projections, volume_shape, backward_2d, forward_2d, window_size);
+
+        for (isize batch{}; batch < 2; ++batch) {
+            INFO("batch=" << batch);
+            REQUIRE(test::allclose_abs(volumes.subregion(batch).reshape(volume_shape), expected_volume, 1e-5));
+            REQUIRE(test::allclose_abs(
+                projections.subregion(batch).reshape(expected_image.shape()), expected_image, 1e-4));
+        }
+    }
+}
