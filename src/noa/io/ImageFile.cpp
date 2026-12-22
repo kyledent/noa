@@ -107,7 +107,7 @@ namespace noa::io {
                 m_shape = {shape[2] / grid_size[2], grid_size[2], shape[1], shape[0]};
             } else {
                 panic("Data shape is not recognized. "
-                      "Got nx,ny,nz:{}, mx,my,mz:{}, group:",
+                      "Got nx,ny,nz:{}, mx,my,mz:{}, group:{}",
                       shape, grid_size, space_group);
             }
         }
@@ -156,12 +156,19 @@ namespace noa::io {
         }
 
         // Check if stats are set.
-        const auto stats = mrc_stats[1] == -1.f and mrc_stats[2] == 2.f ? ImageFileStats{} : ImageFileStats{
-            .min = static_cast<f64>(mrc_stats[0]),
-            .max = static_cast<f64>(mrc_stats[1]),
-            .mean = static_cast<f64>(mrc_stats[2]),
-            .stddev = static_cast<f64>(mrc_stats[3]),
-        };
+        // MRC2014: max < min, mean < min(min, max), and rms < 0 mean "not set".
+        // Files written by earlier versions of noa have (0,-1,2,-1) when nothing is set.
+        ImageFileStats stats{};
+        if (not (mrc_stats[0] == 0.f and mrc_stats[1] == -1.f and mrc_stats[2] == 2.f)) {
+            if (mrc_stats[1] >= mrc_stats[0]) {
+                stats.min = static_cast<f64>(mrc_stats[0]);
+                stats.max = static_cast<f64>(mrc_stats[1]);
+            }
+            if (mrc_stats[2] >= std::min(mrc_stats[0], mrc_stats[1]))
+                stats.mean = static_cast<f64>(mrc_stats[2]);
+            if (mrc_stats[3] >= 0.f)
+                stats.stddev = static_cast<f64>(mrc_stats[3]);
+        }
 
         return noa::make_tuple(m_shape, m_spacing.as<f64>(), m_dtype, Compression::NONE, stats);
     }
@@ -239,7 +246,7 @@ namespace noa::io {
 
         const auto mrc_stats = stats.has_all() ?
             Vec{stats.min, stats.max, stats.mean, stats.stddev}.as<f32>() :
-            Vec{0.f, -1.f, 2.f, -1.f};
+            Vec{0.f, -1.f, -2.f, -1.f}; // MRC2014: not set
 
         // Initialize the header.
         std::byte buffer[1024]{};

@@ -1,3 +1,6 @@
+#include <cstring>
+#include <fstream>
+
 #include <noa/io/IO.hpp>
 #include <noa/io/ImageFile.hpp>
 
@@ -198,4 +201,47 @@ TEST_CASE("io::ImageFile - MRC: real dtype", "[asset]") {
     }
     std::error_code er;
     fs::remove_all(test_dir, er); // silence error
+}
+
+TEST_CASE("io::ImageFile - MRC: statistics that are not set") {
+    const Path test_dir = fs::current_path() / "test_MRCFile_stats";
+    fs::remove_all(test_dir);
+    const Path file0 = test_dir / "file.mrc";
+    using MrcFile = nio::BasicImageFile<nio::ImageFileEncoderMrc>;
+
+    constexpr auto shape = Shape4{1, 1, 8, 8};
+    const auto data = std::make_unique<f32[]>(static_cast<size_t>(shape.n_elements()));
+    auto file = MrcFile(file0, {.write = true}, {.shape = shape, .spacing = {1., 1., 1.}, .dtype = "f32"});
+    file.write_all(Span(data.get(), shape).as_const());
+    file.close();
+
+    const auto read_header_stats = [&] { // min, max, mean are at byte 76 and rms at byte 216
+        std::ifstream stream(file0, std::ios::binary);
+        Vec<f32, 4> output{};
+        stream.seekg(76).read(reinterpret_cast<char*>(output.data()), 12);
+        stream.seekg(216).read(reinterpret_cast<char*>(output.data() + 3), 4);
+        return output;
+    };
+    const auto stats_from_header = [&](const Vec<f32, 4>& header) {
+        {
+            std::fstream stream(file0, std::ios::binary | std::ios::in | std::ios::out);
+            stream.seekp(76).write(reinterpret_cast<const char*>(header.data()), 12);
+            stream.seekp(216).write(reinterpret_cast<const char*>(header.data() + 3), 4);
+        }
+        return MrcFile(file0, {.read = true}).stats();
+    };
+
+    REQUIRE(read_header_stats() == Vec{0.f, -1.f, -2.f, -1.f}); // MRC2014
+    REQUIRE_FALSE(stats_from_header({0.f, -1.f, -2.f, -1.f}).has_any());
+    REQUIRE_FALSE(stats_from_header({0.f, -1.f, 2.f, -1.f}).has_any()); // earlier versions of noa
+
+    const auto without_stddev = stats_from_header({-3.f, 5.f, 1.f, -1.f});
+    REQUIRE((without_stddev.min == -3. and without_stddev.max == 5. and without_stddev.mean == 1.));
+    REQUIRE_FALSE(without_stddev.has_stddev());
+
+    const auto negative = stats_from_header({-4.f, -1.f, -2.f, 0.5f});
+    REQUIRE((negative.has_all() and negative.max == -1. and negative.mean == -2. and negative.stddev == 0.5));
+
+    std::error_code er;
+    fs::remove_all(test_dir, er);
 }
