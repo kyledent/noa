@@ -1,3 +1,7 @@
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+
 #include <noa/io/IO.hpp>
 #include <noa/io/ImageFile.hpp>
 
@@ -47,4 +51,36 @@ TEST_CASE("io::ImageFile - TIFF: simple write and read") {
 
     std::error_code er;
     fs::remove_all(test_dir, er); // silence error
+}
+
+TEST_CASE("io::ImageFile - TIFF: complex dtypes") {
+    const Path test_dir = fs::current_path() / "test_TIFFFile_complex";
+    fs::remove_all(test_dir);
+    const Path file0 = test_dir / "file.tif";
+
+    using TiffFile = nio::BasicImageFile<nio::ImageFileEncoderTiff>;
+    constexpr auto shape = Shape<isize, 4>{2, 1, 30, 21};
+    const auto dtype = GENERATE(nio::DataType::C16, nio::DataType::C32, nio::DataType::C64, nio::DataType::CI16);
+    INFO(dtype);
+
+    auto data0 = std::make_unique<c32[]>(static_cast<size_t>(shape.n_elements()));
+    for (i32 i{}; auto& e: Span(data0.get(), shape.n_elements())) {
+        e = c32{static_cast<f32>(i % 1000), static_cast<f32>(-(i % 700))};
+        ++i;
+    }
+
+    auto file = TiffFile(file0, {.write = true}, {.shape = shape, .spacing = {1., 1., 1.}, .dtype = dtype});
+    file.write_all(Span(data0.get(), file.shape()).as_const());
+    file.close();
+
+    file.open(file0, {.read = true});
+    REQUIRE(shape == file.shape());
+    REQUIRE(dtype == file.dtype());
+    auto data1 = std::make_unique<c32[]>(static_cast<size_t>(shape.n_elements()));
+    file.read_all(Span(data1.get(), file.shape()));
+    REQUIRE(test::allclose_abs(data0.get(), data1.get(), shape.n_elements()));
+    file.close();
+
+    std::error_code er;
+    fs::remove_all(test_dir, er);
 }

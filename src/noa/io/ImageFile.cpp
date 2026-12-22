@@ -554,16 +554,16 @@ namespace {
                 *bits_per_sample = 64;
                 *sample_format = SAMPLEFORMAT_IEEEFP;
                 break;
-            case DataType::C16:
-                *bits_per_sample = 16;
-                *sample_format = SAMPLEFORMAT_COMPLEXIEEEFP;
-                break;
-            case DataType::C32:
+            case DataType::C16: // the bits per sample include the real and imaginary parts
                 *bits_per_sample = 32;
                 *sample_format = SAMPLEFORMAT_COMPLEXIEEEFP;
                 break;
-            case DataType::C64:
+            case DataType::C32:
                 *bits_per_sample = 64;
+                *sample_format = SAMPLEFORMAT_COMPLEXIEEEFP;
+                break;
+            case DataType::C64:
+                *bits_per_sample = 128;
                 *sample_format = SAMPLEFORMAT_COMPLEXIEEEFP;
                 break;
             case DataType::U4:
@@ -571,7 +571,7 @@ namespace {
                 *sample_format = SAMPLEFORMAT_UINT;
                 break;
             case DataType::CI16:
-                *bits_per_sample = 16;
+                *bits_per_sample = 32;
                 *sample_format = SAMPLEFORMAT_COMPLEXINT;
                 break;
             default:
