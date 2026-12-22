@@ -379,7 +379,20 @@ namespace noa::fft {
                     noa::iwise(iwise_shape.push_front(output_shape_b.vec), device, op, {}, output);
                 };
 
-                if (is_even(output_shape_r[R - 1]) and input_shape_r[R - 1] > output_shape_r[R - 1]) {
+                const auto is_cropped_to_even = [&](usize i) {
+                    return output_shape_r[i] > 1 and is_even(output_shape_r[i]) and input_shape_r[i] > output_shape_r[i];
+                };
+                bool correct_nyquist_x = is_even(output_shape_r[R - 1]) and input_shape_r[R - 1] > output_shape_r[R - 1];
+                if constexpr (not IS_FULL) {
+                    // The corrections along Y and Z, below, rely on this plane being corrected. If the width is even but
+                    // is not cropped, the plane is only wrong where it meets the new Y or Z Nyquist.
+                    bool is_yz_cropped_to_even = is_cropped_to_even(R - 2);
+                    if constexpr (R == 3)
+                        is_yz_cropped_to_even = is_yz_cropped_to_even or is_cropped_to_even(R - 3);
+                    correct_nyquist_x = correct_nyquist_x or (is_even(output_shape_r[R - 1]) and is_yz_cropped_to_even);
+                }
+
+                if (correct_nyquist_x) {
                     // For 2D transforms, this fixes the column (y=all,x=nyquist).
                     // Half transforms are never centred along the width, so Nyquist is the last column. A full centred
                     // transform has its zero frequency at W/2 and Nyquist at index 0, as for the other axes below.
@@ -389,7 +402,7 @@ namespace noa::fft {
                     const auto plane = output_br.subregion(Ellipsis{}, nyquist_x); // ((b..,)h,1)
                     correct_redundant_plane.template operator()<true>(plane, R - 1);
                 }
-                if (output_shape_r[R - 2] > 1 and is_even(output_shape_r[R - 2]) and input_shape_r[R - 2] > output_shape_r[R - 2]) {
+                if (is_cropped_to_even(R - 2)) {
                     // For 2D transforms, this only fixes one element at (y=nyquist,x=0) making sure its imag=0.
                     // The element (y=nyquist,x=nyquist) was already made real by the previous correction.
                     const auto nyquist_y = nf::frequency2index<IS_CENTERED>(-output_shape_r[R - 2] / 2, output_shape_r[R - 2]);
@@ -397,7 +410,7 @@ namespace noa::fft {
                     correct_redundant_plane.template operator()<IS_FULL>(plane, R - 2);
                 }
                 if constexpr (R == 3) {
-                    if (output_shape_r[R - 3] > 1 and is_even(output_shape_r[R - 3]) and input_shape_r[R - 3] > output_shape_r[R - 3]) {
+                    if (is_cropped_to_even(R - 3)) {
                         const auto nyquist_z = nf::frequency2index<IS_CENTERED>(-output_shape_r[R - 3] / 2, output_shape_r[R - 3]);
                         auto plane = output_br.subregion(Ellipsis{}, nyquist_z, Full{}, Full{}); // ((b..,)1,h,w)
                         correct_redundant_plane.template operator()<IS_FULL>(plane, R - 3);
