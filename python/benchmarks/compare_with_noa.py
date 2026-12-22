@@ -154,8 +154,6 @@ def build_items(xp):
                 source, target = (volume, slices) if kind == "extract" else (slices, volume)
                 source4, target4 = (volume4, slices4) if kind == "extract" else (slices4, volume4)
                 x, m = half(source), rotations(count, 1)
-                if kind == "rasterize":  # noa has -value for conj(value): the same for imaginary values only
-                    x = (1j * x.imag).astype(np.complex64)
                 gx, gm = xp.asarray(x), xp.asarray(m)
                 function = getattr(fp, f"{kind}_central_slices_3d")
                 return ([x.reshape(rfft(source4))],

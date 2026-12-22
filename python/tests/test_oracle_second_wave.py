@@ -359,10 +359,6 @@ def test_central_slices_match_noa(xp, tmp_path, rng, kind):
         return (shape[0], 1) + shape[1:] if shape is slices else (1,) + shape
 
     x = _spectrum(rng, source)
-    if kind == "rasterize":
-        # noa inserts -value, not conj(value), for a frequency with x < 0: the real part has the wrong sign. The two
-        # are the same for imaginary values, with which everything else is compared.
-        x = (1j * x.imag).astype(np.complex64)
     (expected,), _ = run_oracle(
         tmp_path, f"xform.{kind}_central_slices_3d", [x.reshape(bdhw(source)[:3] + (17,))], [target[:2] + (17,)],
         shape=bdhw(source), output_shape=bdhw(target), rotations=_flat(rotations), fftfreq_cutoff=0.45)
