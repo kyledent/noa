@@ -211,6 +211,7 @@ namespace noa::cuda {
     public:
         constexpr Grid(nt::integer auto size, u32 block_work_size) {
             m_n_blocks_total = divide_up(safe_cast<isize>(size), static_cast<isize>(block_work_size));
+            check(m_n_blocks_total > 0, "The grid is empty. size={}, block_work_size={}", size, block_work_size);
             m_n_blocks_per_launch = min(m_n_blocks_total, S);
             m_n_launches = safe_cast<u32>(divide_up(m_n_blocks_total, m_n_blocks_per_launch));
 
@@ -258,6 +259,7 @@ namespace noa::cuda {
             const isize n_blocks_y = divide_up(safe_cast<isize>(size_y), static_cast<isize>(block_work_size_y));
             m_n_blocks_x = safe_cast<u32>(n_blocks_x);
             m_n_blocks_total = n_blocks_x * n_blocks_y;
+            check(m_n_blocks_total > 0, "The grid is empty. size_x={}, size_y={}", size_x, size_y);
             m_n_blocks_per_launch = min(m_n_blocks_total, S);
             m_n_launches = safe_cast<u32>(divide_up(m_n_blocks_total, m_n_blocks_per_launch));
 
@@ -317,6 +319,7 @@ namespace noa::cuda {
                 m_fused_shape.vec = n_blocks.template pop_front<2>();
                 m_shape = {n_blocks[0], n_blocks[1], m_fused_shape.n_elements()};
             }
+            check(m_shape.n_elements() > 0, "The grid is empty. shape={}, block_work_shape={}", shape, block_work_shape);
             m_n_blocks_per_launch = {
                 min(m_shape[0], Limits::MAX_YZ_BLOCKS),
                 min(m_shape[1], Limits::MAX_YZ_BLOCKS),

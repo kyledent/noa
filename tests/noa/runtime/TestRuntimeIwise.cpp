@@ -1,4 +1,5 @@
 #include <noa/runtime/Array.hpp>
+#include <noa/runtime/Factory.hpp>
 #include <noa/runtime/Iwise.hpp>
 
 #include "Catch.hpp"
@@ -56,6 +57,33 @@ TEST_CASE("runtime::iwise") {
         test::arange(a1.get(), a1.n_elements());
 
         REQUIRE(test::allclose_abs(a0, a1, 1e-6));
+    }
+}
+
+TEST_CASE("runtime::iwise - empty shapes") {
+    std::vector<Device> devices{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    // One case per way of dividing the shape into blocks (1d, 2d, 3d and nd), with each axis being empty.
+    const auto shapes = noa::make_tuple(
+        Shape<isize, 1>{5}, Shape<isize, 2>{4, 5}, Shape<isize, 3>{3, 4, 5},
+        Shape<isize, 4>{2, 3, 4, 5}, Shape<isize, 5>{2, 2, 3, 4, 5}
+    );
+    for (auto& device: devices) {
+        INFO(device);
+        const auto stream = StreamGuard(device, Stream::SYNC);
+        const auto array = noa::fill<f32>(4096, -1, {device, "managed"});
+
+        shapes.for_each([&]<usize N>(const Shape<isize, N>& shape) {
+            for (usize i{}; i < N; ++i) {
+                auto empty = shape;
+                empty[i] = 0;
+                INFO(empty);
+                REQUIRE_NOTHROW(noa::iwise(empty, device, ArangeNd{.span = Span<f32, N>(array.get(), shape)}));
+            }
+        });
+        REQUIRE(test::allclose_abs(array, -1.f, 0.f)); // nothing was written
     }
 }
 

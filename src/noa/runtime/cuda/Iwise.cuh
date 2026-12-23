@@ -174,6 +174,10 @@ namespace noa::cuda {
         static_assert(N >= Block::block_ndim, "Shape n-dimensions must be greater than thread-block n-dimensions");
         using Interface = nd::IwiseInterface;
 
+        // Like on the CPU, there is nothing to do if the shape is empty. CUDA does not support empty grids.
+        if (shape.any_le(0))
+            return;
+
         const auto bounds = details::IwiseBounds<Block, Index>(shape);
         if constexpr (N >= 4) {
             auto block_work_shape = Shape<u32, N>::from_value(1);

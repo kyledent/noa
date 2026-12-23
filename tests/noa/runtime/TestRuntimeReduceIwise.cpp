@@ -1,5 +1,7 @@
 #include <noa/runtime/core/Reduce.hpp>
 #include <noa/runtime/Array.hpp>
+#include <noa/runtime/Factory.hpp>
+#include <noa/runtime/ReduceAxesIwise.hpp>
 #include <noa/runtime/ReduceIwise.hpp>
 #include <noa/runtime/Random.hpp>
 
@@ -76,4 +78,37 @@ TEMPLATE_TEST_CASE("runtime::reduce_iwise - simple", "", i32, f64) {
             REQUIRE_THAT(output_sum, Catch::Matchers::WithinRel(sum + 1, 1e-6));
         }
     });
+}
+
+TEST_CASE("runtime::reduce_iwise - empty shapes") {
+    // Without elements to reduce, nothing is added to the output.
+    std::vector<Device> devices{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    for (auto& device: devices) {
+        INFO(device);
+        const auto stream = StreamGuard(device, Stream::SYNC);
+        const auto options = ArrayOption{device, "managed"};
+        const auto input = noa::fill<f32>(64, 1, options);
+
+        for (isize i{}; i < 3; ++i) {
+            auto shape = Shape<isize, 3>{2, 3, 4};
+            const auto op = SumAdd{Span<const f32, 3>(input.get(), shape)};
+            shape[i] = 0;
+            INFO(shape);
+
+            f64 sum{1};
+            REQUIRE_NOTHROW(noa::reduce_iwise(shape, device, f64{}, noa::wrap(sum), op));
+            REQUIRE(sum == 1);
+
+            // Reduce the empty axis.
+            auto output_shape = shape;
+            output_shape[i] = 1;
+            const auto output = noa::fill<f64>(output_shape, 1, options);
+            REQUIRE_NOTHROW(noa::reduce_axes_iwise(shape, device, f64{}, output, op));
+            for (const auto& value: output.eval().span_1d())
+                REQUIRE(value == 1);
+        }
+    }
 }
