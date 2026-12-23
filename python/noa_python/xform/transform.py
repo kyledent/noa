@@ -61,6 +61,8 @@ def _matrix_elements(xp, matrices, rank: int):
             f"a {rank}-D transform needs {rank}x{rank + 1} or {rank + 1}x{rank + 1} affine matrices, "
             f"but got shape {tuple(matrices.shape)}"
         )
+    if matrices.size == 0:
+        raise ValueError(f"the array of matrices should not be empty, but got shape {tuple(matrices.shape)}")
     # The precision of the matrices is the precision of the coordinates.
     if matrices.dtype != np.float32:
         matrices = matrices.astype(np.float64)

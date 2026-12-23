@@ -234,7 +234,8 @@ def _source_of(xp, data, placeholder):
 
 
 def _launch(kernel, total: int, arguments) -> None:
-    kernel(((total + _THREADS - 1) // _THREADS,), (_THREADS,), arguments)
+    if total:
+        kernel(((total + _THREADS - 1) // _THREADS,), (_THREADS,), arguments)
 
 
 def _real(dtype) -> np.dtype:

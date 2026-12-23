@@ -103,6 +103,8 @@ def _matrices(xp, matrices, allowed, name: str):
     if m.ndim < 2 or tuple(m.shape[-2:]) not in allowed:
         expected = " or ".join(f"{r}x{c}" for r, c in allowed)
         raise ValueError(f"{name} should be {expected} matrices, but got shape {tuple(m.shape)}")
+    if m.size == 0:
+        raise ValueError(f"the array of {name} should not be empty, but got shape {tuple(m.shape)}")
     if m.dtype != np.float32:
         m = m.astype(np.float64)
     return m
