@@ -1,5 +1,8 @@
 #pragma once
 
+#include <omp.h>
+#include <utility>
+
 #include "noa/runtime/core/Interfaces.hpp"
 #include "noa/runtime/core/Shape.hpp"
 #include "noa/runtime/cpu/ComputeHandle.hpp"
@@ -30,53 +33,44 @@ namespace noa::cpu::details {
                 constexpr auto ci = ComputeHandle<Index, true>{};
                 interface::init(ci, op);
 
-                if constexpr (N == 6) {
-                    #pragma omp for collapse(6)
-                    for (Index i = 0; i < shape[0]; ++i)
-                        for (Index j = 0; j < shape[1]; ++j)
-                            for (Index k = 0; k < shape[2]; ++k)
-                                for (Index l = 0; l < shape[3]; ++l)
-                                    for (Index m = 0; m < shape[4]; ++m)
-                                        for (Index n = 0; n < shape[5]; ++n)
-                                            interface::call(ci, op, i, j, k, l, m, n);
+                // Divide the indices between the threads like a static schedule would, but only update the leading
+                // indices once per row. With "omp for collapse(N)", all the indices are updated at every iteration,
+                // which is slow and prevents compilers from vectorizing the innermost loop.
+                const auto n_threads_in_team = static_cast<isize>(omp_get_num_threads());
+                const auto thread = static_cast<isize>(omp_get_thread_num());
+                const auto n_elements = shape.template as<isize>().n_elements();
+                const auto remainder = n_elements % n_threads_in_team;
+                auto n_remaining = n_elements / n_threads_in_team;
+                auto offset = thread * n_remaining + min(thread, remainder);
+                n_remaining += thread < remainder;
 
-                } else if constexpr (N == 5) {
-                    #pragma omp for collapse(5)
-                    for (Index i = 0; i < shape[0]; ++i)
-                        for (Index j = 0; j < shape[1]; ++j)
-                            for (Index k = 0; k < shape[2]; ++k)
-                                for (Index l = 0; l < shape[3]; ++l)
-                                    for (Index m = 0; m < shape[4]; ++m)
-                                        interface::call(ci, op, i, j, k, l, m);
-
-                } else if constexpr (N == 4) {
-                    #pragma omp for collapse(4)
-                    for (Index i = 0; i < shape[0]; ++i)
-                        for (Index j = 0; j < shape[1]; ++j)
-                            for (Index k = 0; k < shape[2]; ++k)
-                                for (Index l = 0; l < shape[3]; ++l)
-                                    interface::call(ci, op, i, j, k, l);
-
-                } else if constexpr (N == 3) {
-                    #pragma omp for collapse(3)
-                    for (Index i = 0; i < shape[0]; ++i)
-                        for (Index j = 0; j < shape[1]; ++j)
-                            for (Index k = 0; k < shape[2]; ++k)
-                                interface::call(ci, op, i, j, k);
-
-                } else if constexpr (N == 2) {
-                    #pragma omp for collapse(2)
-                    for (Index i = 0; i < shape[0]; ++i)
-                        for (Index j = 0; j < shape[1]; ++j)
-                            interface::call(ci, op, i, j);
-
-                } else if constexpr (N == 1) {
-                    #pragma omp for collapse(1)
-                    for (Index i = 0; i < shape[0]; ++i)
-                        interface::call(ci, op, i);
-                } else {
-                    static_assert(nt::always_false<Operator>);
+                // Get the first index of this thread.
+                auto indices = Vec<Index, N>{};
+                for (usize i = N; i-- > 0 and n_remaining > 0;) {
+                    const auto size = static_cast<isize>(shape[i]);
+                    indices[i] = static_cast<Index>(offset % size);
+                    offset /= size;
                 }
+
+                [&]<usize... I>(std::index_sequence<I...>) {
+                    while (n_remaining > 0) {
+                        const auto row = indices; // local copy, so that it is known to be constant within the row
+                        const auto begin = row[N - 1];
+                        const auto length = min(static_cast<isize>(shape[N - 1] - begin), n_remaining);
+                        const auto end = static_cast<Index>(static_cast<isize>(begin) + length);
+                        for (Index n = begin; n < end; ++n)
+                            interface::call(ci, op, row[I]..., n);
+                        n_remaining -= length;
+
+                        // Go to the start of the next row.
+                        indices[N - 1] = 0;
+                        for (usize i = N - 1; i-- > 0;) {
+                            if (++indices[i] < shape[i])
+                                break;
+                            indices[i] = 0;
+                        }
+                    }
+                }(std::make_index_sequence<N - 1>{});
 
                 interface::deinit(ci, op);
             }

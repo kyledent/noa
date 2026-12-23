@@ -1,3 +1,8 @@
+#include <algorithm>
+#include <vector>
+
+#include <omp.h>
+
 #include <noa/runtime/cpu/Iwise.hpp>
 #include <noa/runtime/core/Accessor.hpp>
 #include <noa/runtime/core/Span.hpp>
@@ -99,5 +104,59 @@ TEST_CASE("runtime::cpu::iwise") {
             e = i++;
 
         REQUIRE(test::allclose_abs(buffer.get(), expected.get(), elements, 0));
+    }
+}
+
+TEMPLATE_TEST_CASE("runtime::cpu::iwise, parallel", "", noa::types::i32, noa::types::i64) {
+    using namespace noa::types;
+
+    // Every index should be visited once, by the same thread as with a static schedule,
+    // and each thread should go through its indices in the rightmost order.
+    auto run = []<usize N>(const Shape<TestType, N>& shape, i32 n_threads) {
+        INFO("shape=" << shape << ", n_threads=" << n_threads);
+        const auto n_elements = shape.n_elements();
+        const auto strides = shape.strides();
+        const auto size = static_cast<size_t>(n_elements);
+        auto n_visits = std::vector<i32>(size, 0);
+        auto threads = std::vector<i32>(size, -1);
+        auto orders = std::vector<i32>(size, -1);
+
+        noa::cpu::iwise<noa::cpu::IwiseConfig<1>>(
+            shape, [&, order = 0](const Vec<TestType, N>& indices) mutable {
+                const auto i = static_cast<size_t>(noa::offset_at(strides, indices));
+                #pragma omp atomic
+                n_visits[i] += 1;
+                threads[i] = omp_get_thread_num();
+                orders[i] = order++;
+            }, n_threads);
+
+        auto expected_threads = std::vector<i32>(size, -1);
+        auto expected_orders = std::vector<i32>(size, -1);
+        #pragma omp parallel num_threads(std::min(n_threads, static_cast<i32>(n_elements)))
+        {
+            i32 order{};
+            #pragma omp for schedule(static)
+            for (i64 i = 0; i < static_cast<i64>(n_elements); ++i) {
+                expected_threads[static_cast<size_t>(i)] = omp_get_thread_num();
+                expected_orders[static_cast<size_t>(i)] = order++;
+            }
+        }
+        REQUIRE(n_visits == std::vector<i32>(size, 1));
+        REQUIRE(threads == expected_threads);
+        REQUIRE(orders == expected_orders);
+    };
+
+    for (i32 n_threads: {2, 3, 7, 16}) {
+        run(Shape<TestType, 1>{101}, n_threads);
+        run(Shape<TestType, 1>{3}, n_threads);
+        run(Shape<TestType, 2>{13, 7}, n_threads);
+        run(Shape<TestType, 2>{2, 1001}, n_threads);
+        run(Shape<TestType, 2>{1001, 1}, n_threads);
+        run(Shape<TestType, 3>{1, 1, 53}, n_threads);
+        run(Shape<TestType, 3>{5, 1, 9}, n_threads);
+        run(Shape<TestType, 4>{2, 3, 5, 7}, n_threads);
+        run(Shape<TestType, 4>{1, 11, 1, 13}, n_threads);
+        run(Shape<TestType, 5>{2, 3, 1, 5, 3}, n_threads);
+        run(Shape<TestType, 6>{2, 3, 2, 1, 3, 5}, n_threads);
     }
 }
