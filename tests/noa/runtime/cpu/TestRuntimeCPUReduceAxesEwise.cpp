@@ -1,3 +1,5 @@
+#include <vector>
+
 #include <noa/base/Irange.hpp>
 #include <noa/runtime/cpu/ReduceAxesEwise.hpp>
 
@@ -65,5 +67,41 @@ TEST_CASE("runtime::cpu::reduce_axes_ewise") {
 
         const f32 expected_value = static_cast<f32>(input_shape.pop_front().n_elements());
         REQUIRE(test::allclose_abs(output_buffer.get(), expected_value, output_elements, 1e-5));
+    }
+}
+
+TEST_CASE("runtime::cpu::reduce_axes_ewise, more threads than batches") {
+    using namespace noa::types;
+    using noa::Accessor;
+    using noa::AccessorValue;
+    using noa::cpu::reduce_axes_ewise;
+    using noa::cpu::ReduceAxesEwiseConfig;
+
+    const auto input_shape = Shape<i64, 4>{3, 5, 2, 7};
+    const auto padded_shape = Shape<i64, 4>{3, 5, 2, 10};
+    const auto output_shape = Shape<i64, 4>{3, 1, 1, 1};
+
+    auto buffer = std::vector<i64>(static_cast<size_t>(padded_shape.n_elements()));
+    auto expected = std::vector<i64>(3);
+    for (size_t i{}; i < buffer.size(); ++i) {
+        buffer[i] = static_cast<i64>(i);
+        expected[i / 100] += i % 10 < 7 ? static_cast<i64>(i) : 0;
+    }
+
+    struct SumOp {
+        void operator()(i64 value, i64& sum) const { sum += value; }
+        static void join(i64 isum, i64& sum) { sum += isum; }
+    };
+    for (i32 n_threads: {1, 4, 7, 16}) {
+        INFO("n_threads=" << n_threads);
+        for (i32 repeat{}; repeat < 50; ++repeat) {
+            auto sums = std::vector<i64>(3, -1);
+            auto input = noa::make_tuple(Accessor<i64, 4, i64>(buffer.data(), padded_shape.strides()));
+            auto reduced = noa::make_tuple(AccessorValue<i64>(0));
+            auto output = noa::make_tuple(Accessor<i64, 4, i64>(sums.data(), output_shape.strides()));
+            reduce_axes_ewise<noa::cpu::ReduceAxesEwiseConfig<false, false, false, 2>>(
+                input_shape, output_shape, SumOp{}, input, reduced, output, n_threads);
+            REQUIRE(sums == expected);
+        }
     }
 }

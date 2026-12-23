@@ -351,3 +351,27 @@ TEST_CASE("runtime::cpu::reduce_axes_iwise - 1d") {
         REQUIRE(expected == output);
     }
 }
+
+TEST_CASE("runtime::cpu::reduce_axes_iwise, more threads than batches") {
+    struct SumOp {
+        Strides<i64, 4> strides;
+
+        void operator()(const Vec<i64, 4>& indices, i64& sum) const { sum += noa::offset_at(strides, indices); }
+        static void join(i64 isum, i64& sum) { sum += isum; }
+    };
+    const auto input_shape = Shape<i64, 4>{3, 5, 1, 7};
+    const auto output_shape = Shape<i64, 4>{3, 1, 1, 1};
+
+    for (i32 n_threads: {1, 4, 7, 16}) {
+        INFO("n_threads=" << n_threads);
+        for (i32 repeat{}; repeat < 50; ++repeat) {
+            auto sums = std::array<i64, 3>{-1, -1, -1};
+            auto reduced = noa::make_tuple(AccessorValue<i64>(0));
+            auto output = noa::make_tuple(Accessor<i64, 4, i64>(sums.data(), output_shape.strides()));
+            reduce_axes_iwise<noa::cpu::ReduceAxesIwiseConfig<false, false, 2>>(
+                input_shape, output_shape, SumOp{input_shape.strides()}, reduced, output, n_threads);
+            for (i64 i{}; i < 3; ++i) // sum of [35 * i, 35 * (i + 1))
+                REQUIRE(sums[static_cast<size_t>(i)] == 35 * 35 * i + 35 * 34 / 2);
+        }
+    }
+}

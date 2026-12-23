@@ -1,3 +1,5 @@
+#include <vector>
+
 #include <noa/runtime/cpu/Ewise.hpp>
 #include <noa/runtime/core/Span.hpp>
 
@@ -124,5 +126,32 @@ TEST_CASE("runtime::cpu::ewise") {
         std::fill_n(buffer.get(), elements, 0.);
         ewise(shape, [](f64 i, f64& o) { o = i; }, input, output);
         REQUIRE(test::allclose_abs(buffer.get(), expected.get(), elements, 1e-8));
+    }
+}
+
+TEST_CASE("runtime::cpu::ewise, parallel with padded rows") {
+    using namespace noa::types;
+    const auto shape = Shape<i64, 4>{2, 3, 5, 7};
+    const auto padded_shape = Shape<i64, 4>{2, 3, 5, 10};
+    const auto strides = padded_shape.strides();
+    const auto size = static_cast<size_t>(padded_shape.n_elements());
+
+    auto input = std::vector<i32>(size);
+    for (i32 i{}; auto& e: input)
+        e = i++;
+
+    for (i32 n_threads: {1, 2, 3, 7, 16}) {
+        INFO("n_threads=" << n_threads);
+        auto output = std::vector<i32>(size, -1);
+        noa::cpu::ewise<noa::cpu::EwiseConfig<false, false, 2>>(
+            shape, [](i32 i, i32& o) { o += i + 1; },
+            noa::make_tuple(noa::Accessor<i32, 4, i64>(input.data(), strides)),
+            noa::make_tuple(noa::Accessor<i32, 4, i64>(output.data(), strides)),
+            n_threads);
+
+        auto expected = std::vector<i32>(size);
+        for (size_t i{}; i < size; ++i)
+            expected[i] = i % 10 < 7 ? static_cast<i32>(i) : -1; // the padding should not be touched
+        REQUIRE(output == expected);
     }
 }

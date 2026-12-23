@@ -5,6 +5,7 @@
 #include "noa/runtime/core/Shape.hpp"
 #include "noa/runtime/cpu/ReduceIwise.hpp"
 #include "noa/runtime/cpu/ComputeHandle.hpp"
+#include "noa/runtime/cpu/StaticFor.hpp"
 
 namespace noa::cpu::details {
     template<bool ZipReduced, bool ZipOutput>
@@ -324,37 +325,11 @@ namespace noa::cpu::details {
                     for (Index i = 0; i < shape[0]; ++i) {
                         interface::init(ci, op, i);
                         auto local = reduced;
-                        if constexpr (N == 6) {
-                            #pragma omp for collapse(5)
-                            for (Index j = 0; j < shape[1]; ++j)
-                                for (Index k = 0; k < shape[2]; ++k)
-                                    for (Index l = 0; l < shape[3]; ++l)
-                                        for (Index m = 0; m < shape[4]; ++m)
-                                            for (Index n = 0; n < shape[5]; ++n)
-                                                interface::call(ci, op, local, i, j, k, l, m, n);
-                        } else if constexpr (N == 5) {
-                            #pragma omp for collapse(4)
-                            for (Index j = 0; j < shape[1]; ++j)
-                                for (Index k = 0; k < shape[2]; ++k)
-                                    for (Index l = 0; l < shape[3]; ++l)
-                                        for (Index m = 0; m < shape[4]; ++m)
-                                            interface::call(ci, op, local, i, j, k, l, m);
-                        } else if constexpr (N == 4) {
-                            #pragma omp for collapse(3)
-                            for (Index j = 0; j < shape[1]; ++j)
-                                for (Index k = 0; k < shape[2]; ++k)
-                                    for (Index l = 0; l < shape[3]; ++l)
-                                        interface::call(ci, op, local, i, j, k, l);
-                        } else if constexpr (N == 3) {
-                            #pragma omp for collapse(2)
-                            for (Index j = 0; j < shape[1]; ++j)
-                                for (Index k = 0; k < shape[2]; ++k)
-                                    interface::call(ci, op, local, i, j, k);
-                        } else if constexpr (N == 2) {
-                            #pragma omp for
-                            for (Index j = 0; j < shape[1]; ++j)
-                                interface::call(ci, op, local, i, j);
-                        }
+                        static_for(shape.vec.pop_front(), [&](auto... indices) {
+                            interface::call(ci, op, local, i, indices...);
+                        });
+                        // Threads join their values to the shared initial value below, so make sure every thread has copied it.
+                        #pragma omp barrier
                         interface::deinit(ci, op, i);
 
                         #pragma omp critical

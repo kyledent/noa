@@ -1,3 +1,5 @@
+#include <vector>
+
 #include <noa/runtime/cpu/ReduceEwise.hpp>
 
 #include "Catch.hpp"
@@ -70,5 +72,31 @@ TEST_CASE("runtime::cpu::reduce_ewise") {
         reduce_ewise<ReduceEwiseConfig<false, false, true>>(shape, std::move(reduce_op), input, reduced, output);
         REQUIRE_THAT(output[Tag<0>{}].ref(), Catch::Matchers::WithinAbs(static_cast<f64>(elements + 11), 1e-8));
         REQUIRE_THAT(output[Tag<1>{}].ref(), Catch::Matchers::WithinAbs(13., 1e-8));
+    }
+}
+
+TEST_CASE("runtime::cpu::reduce_ewise, parallel with padded rows") {
+    const auto shape = Shape<i64, 4>{2, 3, 5, 7};
+    const auto padded_shape = Shape<i64, 4>{2, 3, 5, 10};
+    auto buffer = std::vector<i64>(static_cast<size_t>(padded_shape.n_elements()));
+    i64 expected{};
+    for (size_t i{}; i < buffer.size(); ++i) {
+        buffer[i] = static_cast<i64>(i);
+        expected += i % 10 < 7 ? static_cast<i64>(i) : 0;
+    }
+
+    struct Op {
+        void operator()(i64 value, i64& sum) const { sum += value; }
+        static void join(i64 isum, i64& sum) { sum += isum; }
+    };
+    for (i32 n_threads: {1, 2, 3, 7, 16}) {
+        INFO("n_threads=" << n_threads);
+        for (i32 repeat{}; repeat < 50; ++repeat) {
+            auto input = noa::make_tuple(Accessor<i64, 4, i64>(buffer.data(), padded_shape.strides()));
+            auto reduced = noa::make_tuple(AccessorValue<i64>(0));
+            auto output = noa::make_tuple(AccessorValue<i64>(-1));
+            reduce_ewise<ReduceEwiseConfig<false, false, false, 2>>(shape, Op{}, input, reduced, output, n_threads);
+            REQUIRE(output[Tag<0>{}].ref() == expected);
+        }
     }
 }

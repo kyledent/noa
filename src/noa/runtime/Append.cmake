@@ -65,6 +65,7 @@ if (NOA_ENABLE_CPU)
         noa/runtime/cpu/ReduceIwise.hpp
         noa/runtime/cpu/Set.hpp
         noa/runtime/cpu/Sort.hpp
+        noa/runtime/cpu/StaticFor.hpp
         noa/runtime/cpu/Stream.hpp
     )
 

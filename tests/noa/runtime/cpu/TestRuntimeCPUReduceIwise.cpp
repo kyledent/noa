@@ -54,3 +54,36 @@ TEST_CASE("runtime::cpu::reduce_iwise") {
                  (output1[Tag<0>{}](0).second == elements + 1)));
     }
 }
+
+TEST_CASE("runtime::cpu::reduce_iwise, parallel") {
+    // Every index should be reduced once, and the initial value of every thread should be left untouched by the others.
+    auto run = []<usize N>(const Shape<i64, N>& shape, i32 n_threads) {
+        INFO("shape=" << shape << ", n_threads=" << n_threads);
+        const auto strides = shape.strides();
+        const auto n = shape.n_elements();
+        struct Op {
+            Strides<i64, N> strides;
+            void operator()(const Vec<i64, N>& indices, i64& sum, i64& count) const {
+                sum += noa::offset_at(strides, indices);
+                count += 1;
+            }
+            static void join(i64 isum, i64 icount, i64& sum, i64& count) { sum += isum; count += icount; }
+        };
+        for (i32 repeat{}; repeat < 20; ++repeat) {
+            auto reduced = noa::make_tuple(AccessorValue<i64>(0), AccessorValue<i64>(0));
+            auto output = noa::make_tuple(AccessorValue<i64>(-1), AccessorValue<i64>(-1));
+            reduce_iwise<noa::cpu::ReduceIwiseConfig<false, false, 2>>(shape, Op{strides}, reduced, output, n_threads);
+            REQUIRE(output[Tag<0>{}].ref() == n * (n - 1) / 2);
+            REQUIRE(output[Tag<1>{}].ref() == n);
+        }
+    };
+    for (i32 n_threads: {1, 2, 3, 7, 16}) {
+        run(Shape<i64, 1>{101}, n_threads);
+        run(Shape<i64, 2>{2, 1001}, n_threads);
+        run(Shape<i64, 2>{1001, 1}, n_threads);
+        run(Shape<i64, 3>{5, 1, 9}, n_threads);
+        run(Shape<i64, 4>{2, 3, 5, 7}, n_threads);
+        run(Shape<i64, 5>{2, 3, 1, 5, 3}, n_threads);
+        run(Shape<i64, 6>{2, 3, 2, 1, 3, 5}, n_threads);
+    }
+}
