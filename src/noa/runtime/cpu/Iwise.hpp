@@ -9,7 +9,7 @@ namespace noa::cpu::details {
     class Iwise {
     public:
         template<usize N, typename Index, typename Operator>
-        NOA_NOINLINE static void parallel(const Shape<Index, N>& shape, Operator op, i32 n_threads) {
+        NOA_NOINLINE NOA_FLATTEN static void parallel(const Shape<Index, N>& shape, Operator op, i32 n_threads) {
             // firstprivate(op) vs shared(op):
             //  - We assume op is cheap to copy, so the once-per-thread call to the copy constructor with
             //    firstprivate(op) is assumed to be non-significant compared to the rest of the function.

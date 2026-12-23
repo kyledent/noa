@@ -149,3 +149,7 @@ namespace noa::config {
 #endif
 
 #define NOA_NOINLINE [[gnu::noinline]]
+
+// Inline every call within the function, if possible. This is for the functions containing the CPU loops: whether the
+// operator is inlined should not depend on what else is in the translation unit.
+#define NOA_FLATTEN [[gnu::flatten]]

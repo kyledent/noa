@@ -15,7 +15,7 @@ namespace noa::cpu::details {
         // Take the input and output by value, a reference will be passed to each thread.
         // Take the operator by reference since a copy will be passed to each thread.
         template<usize N, typename Index, typename Op, typename Input, typename Output>
-        NOA_NOINLINE static void parallel(const Shape<Index, N>& shape, Op op, Input input, Output output, i32 n_threads) {
+        NOA_NOINLINE NOA_FLATTEN static void parallel(const Shape<Index, N>& shape, Op op, Input input, Output output, i32 n_threads) {
             #pragma omp parallel default(none) num_threads(n_threads) shared(shape, input, output) firstprivate(op)
             {
                 constexpr auto ci = ComputeHandle<Index, true>{};

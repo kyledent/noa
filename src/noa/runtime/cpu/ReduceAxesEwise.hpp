@@ -14,7 +14,7 @@ namespace noa::cpu::details {
         using interface = nd::ReduceEwiseInterface<ZipInput, ZipReduced, ZipOutput>;
 
         template<i32 MODE, typename Op, typename Input, typename Reduced, typename Output, typename Index, usize N>
-        NOA_NOINLINE static void run(
+        NOA_NOINLINE NOA_FLATTEN static void run(
             const Shape<Index, N>& shape, Op op,
             Input input, Reduced reduced, Output output, i32 threads
         ) {

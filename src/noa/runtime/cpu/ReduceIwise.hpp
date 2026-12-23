@@ -13,7 +13,7 @@ namespace noa::cpu::details {
         using interface = nd::ReduceIwiseInterface<ZipReduced, ZipOutput>;
 
         template<typename Op, typename Reduced, typename Output, typename Index, usize N>
-        NOA_NOINLINE static void parallel(
+        NOA_NOINLINE NOA_FLATTEN static void parallel(
             const Vec<Index, N>& shape, Op op,
             Reduced reduced, Output& output, i32 n_threads
         ) {

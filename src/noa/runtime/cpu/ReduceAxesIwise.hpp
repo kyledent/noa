@@ -282,7 +282,7 @@ namespace noa::cpu::details {
         };
 
         template<ReductionMode MODE, typename Index, usize N>
-        NOA_NOINLINE static void batch_reduction_nd_parallel(const Shape<Index, N>& shape, auto op, auto reduced, auto output, isize n_threads) {
+        NOA_NOINLINE NOA_FLATTEN static void batch_reduction_nd_parallel(const Shape<Index, N>& shape, auto op, auto reduced, auto output, isize n_threads) {
             auto original_reduced = reduced;
             #pragma omp parallel default(none) num_threads(n_threads) shared(shape, reduced, output, original_reduced) firstprivate(op)
             {
