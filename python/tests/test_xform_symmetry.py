@@ -248,12 +248,6 @@ def test_symmetrize_is_the_mean_of_the_transformed_copies(xp, rng, interp, rank,
         assert type(got) is xp.ndarray and got.dtype == np.float32 and got.shape == shape
         c = [s // 2 for s in spatial] if centre is None else centre
         expected = composed_reference(xp, data, rank, order, c, interp)
-        if interp == "CUBIC_BSPLINE":
-            # Inherited from noa: without pre/post matrices the identity term is the input sample,
-            # not the (smoothing) B-spline value at that sample.
-            eye = np.eye(rank + 1)
-            smoothed = to_np(nt.transform(xp.asarray(data.astype(np.float64)), eye, rank=rank, interp=interp))
-            expected = expected + (data - smoothed) / order
         np.testing.assert_allclose(to_np(got), expected, rtol=0, atol=5e-4)
 
 
@@ -330,33 +324,36 @@ def test_smaller_output_without_matrices_is_the_corner_of_the_full_output(xp, rn
     np.testing.assert_array_equal(to_np(part), full[:, :7, :5])  # the centre stays that of the input
 
 
-# -- behaviours inherited from the C++ ------------------------------------------------------------
-def test_pinned_identity_term_is_not_interpolated_without_matrices(xp, rng):
-    # Symmetry.hpp, Symmetrize::operator(): with no pre and no post matrix the identity term is
-    # input[indices]. With CUBIC_BSPLINE on prefiltered data that term is a B-spline coefficient,
-    # while an identity matrix makes it the interpolated value (the original sample).
-    data = noise(rng, (15, 15))
-    x = xp.asarray(data)
-    coefficients = npf.cubic_bspline_prefilter_2d(x)
-    symmetry = ns.Symmetry("C4", 2, xp=xp)
+# -- without matrices, and C1 ----------------------------------------------------------------------
+@pytest.mark.parametrize("interp", ["NEAREST", "LINEAR", "CUBIC", "CUBIC_BSPLINE", "LANCZOS4"])
+@pytest.mark.parametrize("output_shape", [(15, 14), (9, 20), (22, 11), (20, 21)])
+def test_no_matrix_is_an_identity_matrix(xp, rng, interp, output_shape):
+    """Without matrices the samples are read, not interpolated: the same values, and zeros outside the input."""
+    x = xp.asarray(noise(rng, (2, 15, 14)))
+    symmetry = ns.Symmetry("C2", 2, xp=xp)
     eye = np.eye(3, dtype=np.float32)
-    without = to_np(ns.symmetrize_2d(coefficients, symmetry, interp="CUBIC_BSPLINE"))
-    with_identity = to_np(ns.symmetrize_2d(coefficients, symmetry, eye, interp="CUBIC_BSPLINE"))
+    options = dict(interp=interp, output_shape=output_shape)
+    without = ns.symmetrize_2d(x, symmetry, **options)
+    assert without.shape == (2,) + output_shape and without.dtype == np.float32
+    expected = to_np(ns.symmetrize_2d(x, symmetry, eye, **options))
+    np.testing.assert_allclose(to_np(without), expected, rtol=0, atol=1e-4)
+    # The image of column 0 is column 14, outside the input: only the identity term is left there.
+    if interp != "CUBIC_BSPLINE":
+        inside = to_np(ns.symmetrize_2d(x, symmetry, normalize=False, **options))[:, 1, 0]
+        np.testing.assert_allclose(inside, to_np(x)[:, 1, 0], rtol=0, atol=1e-4)
+
+
+def test_prefiltered_coefficients_give_the_mean_of_the_samples(xp, rng):
+    """With a cubic B-spline the identity term is interpolated too: it is not a coefficient."""
+    data = noise(rng, (15, 15))
+    coefficients = npf.cubic_bspline_prefilter_2d(xp.asarray(data))
+    got = to_np(ns.symmetrize_2d(coefficients, ns.Symmetry("C4", 2, xp=xp), interp="CUBIC_BSPLINE"))
     expected = sum(np.rot90(data, k) for k in range(4)) / 4
     # Away from the edge only: there the B-spline window reaches out of bounds, where it reads
     # zeros (Border.ZERO) and not the mirrored coefficients that the prefilter assumed.
     inner = (slice(1, -1), slice(1, -1))
-    np.testing.assert_allclose(with_identity[inner], expected[inner], rtol=0, atol=2e-4)  # what one would expect
-    difference = without - with_identity
-    np.testing.assert_allclose(
-        difference[inner], ((to_np(coefficients) - data) / 4)[inner], rtol=0, atol=2e-4
-    )
-    assert abs(difference).max() > 0.1
-    # Every other method returns the sample at an integer coordinate, so the two calls agree.
-    for interp in ("LINEAR", "CUBIC", "LANCZOS8"):
-        a = to_np(ns.symmetrize_2d(x, symmetry, interp=interp))
-        b = to_np(ns.symmetrize_2d(x, symmetry, eye, interp=interp))
-        np.testing.assert_allclose(a, b, rtol=0, atol=1e-4)
+    np.testing.assert_allclose(got[inner], expected[inner], rtol=0, atol=2e-4)
+    assert abs((to_np(coefficients) - data) / 4)[inner].max() > 0.1  # what a coefficient would add
 
 
 def test_pinned_c1_builds_but_cannot_symmetrize(xp, rng):
@@ -368,14 +365,10 @@ def test_pinned_c1_builds_but_cannot_symmetrize(xp, rng):
         ns.symmetrize_2d(xp.asarray(noise(rng, (5, 5))), symmetry)
 
 
-def test_pinned_larger_output_without_matrices_is_refused(xp, rng):
-    # Symmetry.hpp: `value = m_input[batched_indices]` is not bound-checked.
+def test_larger_output_without_matrices_is_zero_outside_the_input(xp, rng):
     data = xp.asarray(noise(rng, (6, 6)))
     symmetry = ns.Symmetry("C2", 2, xp=xp)
-    with pytest.raises(NotImplementedError):
-        ns.symmetrize_2d(data, symmetry, output_shape=(6, 8))
-    # With a matrix the output is interpolated, and zero outside of the input.
-    got = to_np(ns.symmetrize_2d(data, symmetry, np.eye(3, dtype=np.float32), output_shape=(6, 8)))
+    got = to_np(ns.symmetrize_2d(data, symmetry, output_shape=(6, 8)))
     full = to_np(ns.symmetrize_2d(data, symmetry))
     np.testing.assert_allclose(got[:, :6], full, rtol=0, atol=1e-5)
     np.testing.assert_allclose(got[:, 7], 0, rtol=0, atol=1e-5)  # x = 7 and its image x = -1 are both outside

@@ -156,12 +156,14 @@ def test_control_a_hardware_texture_differs_from_another_method(rng):
 
 
 @gpu
-def test_symmetrize_a_hardware_texture_needs_a_matrix(rng):
-    texture = nx.Texture(_CUPY.asarray(sample(rng, (20, 21))), "linear_fast", rank=2)
-    with pytest.raises(NotImplementedError):
-        nx.symmetrize_2d(texture, nx.Symmetry("C4", 2, xp=_CUPY))
-    assert math.isfinite(float(nx.symmetrize_2d(texture, nx.Symmetry("C4", 2, xp=_CUPY),
-                                                np.eye(3, dtype=np.float32)).sum()))
+@pytest.mark.parametrize("output_shape", [(20, 21), (27, 16)])
+@pytest.mark.parametrize("interp", FAST)
+def test_symmetrize_a_hardware_texture_without_a_matrix(rng, interp, output_shape):
+    texture = nx.Texture(_CUPY.asarray(sample(rng, (20, 21))), interp, rank=2)
+    symmetry = nx.Symmetry("C4", 2, xp=_CUPY)
+    without = nx.symmetrize_2d(texture, symmetry, output_shape=output_shape)
+    expected = nx.symmetrize_2d(texture, symmetry, np.eye(3, dtype=np.float32), output_shape=output_shape)
+    np.testing.assert_allclose(to_np(without), to_np(expected), rtol=0, atol=1e-4)
 
 
 # -- real-space projections ----------------------------------------------------------------------

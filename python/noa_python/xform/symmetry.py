@@ -26,15 +26,12 @@ Conventions:
 - Coordinates are computed in the precision of the symmetry matrices (float32 by default), and
   ``pre``/``post`` matrices must have that precision, as in noa.
 
-Three behaviours of the C++ are reproduced rather than changed (see the tests that pin them):
+Without ``pre`` and ``post`` matrices, the identity term is read at integer coordinates. It is the
+input sample itself, and zero outside the input, except with a cubic B-spline: the input then holds
+coefficients, and the term is interpolated like the others.
 
-- Without ``pre`` and ``post`` matrices the identity term is the input sample itself, not an
-  interpolated value. With ``Interp.CUBIC_BSPLINE`` on prefiltered data the identity term is
-  then a B-spline *coefficient*, while the other terms are interpolated values.
-- ``C1`` builds (zero matrices) but cannot be used to symmetrise: noa refuses an empty array of
-  matrices, and so does :func:`symmetrize`.
-- Without ``pre`` and ``post`` matrices noa reads ``input[p]`` unchecked, so an output larger
-  than the input reads out of bounds. That case raises ``NotImplementedError`` here.
+``C1`` builds (zero matrices) but cannot be used to symmetrise: noa refuses an empty array of
+matrices, and so does :func:`symmetrize`.
 
 Cubic B-spline: as in ``xform.transform``, the functions do not prefilter.
 """
@@ -272,7 +269,7 @@ def symmetrize(
     A new array ``(Bo.., [Do,] Ho, Wo)`` of the dtype of ``input``; ``Bo..`` is the batch shape
     of the input broadcast against those of the matrices.
 
-    See the module docstring for the formula and for the behaviours inherited from noa.
+    See the module docstring for the formula.
     """
     if not isinstance(symmetry, Symmetry):
         raise TypeError("symmetry should be a Symmetry")
@@ -326,20 +323,16 @@ def symmetrize(
         shape[axis] = size
         coordinates.append(xp.arange(size, dtype=coord_dtype).reshape(shape))
 
-    if pre is None and post is None:
-        # noa skips the interpolation: value = input[indices], with no bound check.
-        if any(o > i for o, i in zip(output_shape, input_shape)):
-            raise NotImplementedError(
-                "without pre/post matrices noa reads input[output index] unchecked, so an output "
-                "larger than the input is out of bounds; pass an identity matrix to interpolate"
-            )
+    method = input.interp if is_texture else interp
+    data = input.array if is_texture else input  # None for a hardware texture
+    if pre is None and post is None and data is not None and not method.is_almost_any(Interp.CUBIC_BSPLINE):
+        # The interpolation at an integer coordinate is the sample: read it, as noa does.
         window = (Ellipsis,) + tuple(slice(0, s) for s in output_shape)
-        if is_texture and input.array is None:
-            raise NotImplementedError(
-                "without pre/post matrices the input is read by index, which a hardware texture "
-                "cannot do; pass an identity matrix to interpolate"
-            )
-        value = (input.array if is_texture else input)[window]
+        value = data[window]
+        if any(o > i for o, i in zip(output_shape, input_shape)):  # zeros outside the input
+            padded = xp.zeros(tuple(input.shape[:first]) + output_shape, dtype=input.dtype)
+            padded[(Ellipsis,) + tuple(slice(0, s) for s in value.shape[first:])] = value
+            value = padded
     else:
         if post is not None:
             coordinates = _affine(post, coordinates, rank)

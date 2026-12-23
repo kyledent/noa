@@ -81,7 +81,7 @@ def spectrum(rng, shape, dtype=np.complex128):
 
 
 def ews_of(radius):
-    return None if radius is None else (1.0 / (2.0 * radius[0]), 1.0 / (2.0 * radius[1]))
+    return None if radius is None else tuple(1.0 / (2.0 * r) if r != 0 else 0.0 for r in radius)
 
 
 def ref_slice2grid(v, u, scaling, rotation, ews):
@@ -326,6 +326,8 @@ VARIANTS = {
     "plain": dict(scaled=False, radius=None),
     "scaled": dict(scaled=True, radius=None),
     "ews": dict(scaled=False, radius=(3.0, -4.0)),
+    "ews along x only": dict(scaled=False, radius=(0.0, 3.0)),
+    "ews along y only": dict(scaled=True, radius=(-3.0, 0.0)),
     "scaled+ews": dict(scaled=True, radius=(-2.5, 3.5)),
 }
 
@@ -356,8 +358,6 @@ def test_refused_arguments(xp, rng):
         fp.rasterize_central_slices_3d("h", slices[None], None, (1, 2, 6, 6), (1, 6, 6, 6), None, eye)
     with pytest.raises(ValueError, match="half shape"):
         fp.insert_central_slices_3d("h", slices, None, (2, 6, 9), (6, 6, 6), None, eye)
-    with pytest.raises(NotImplementedError, match="zero component"):
-        fp.insert_central_slices_3d("h", slices, None, (2, 6, 6), (6, 6, 6), None, eye, ews_radius=(0.0, 5.0))
     with pytest.raises(ValueError, match="broadcast"):
         fp.insert_central_slices_3d("h", slices, None, (2, 6, 6), (6, 6, 6), None, xp.asarray(np.stack([eye] * 3)))
     with pytest.raises(TypeError, match="single values"):

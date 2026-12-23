@@ -145,8 +145,15 @@ def _correct_nyquist(xp, out, input_shape, output_shape, rank, *, is_full: bool,
     def cropped_to_even(axis):
         return output_shape[axis] % 2 == 0 and input_shape[axis] > output_shape[axis]
 
-    # Width: the plane at x = Nyquist, paired along every other transformed axis.
-    if cropped_to_even(w):
+    # Width: the plane at x = Nyquist, paired along every other transformed axis. The corrections of a half
+    # transform along the height and depth, below, rely on this plane being corrected. If the width is even but
+    # not cropped, the plane is only wrong where it meets the new y or z Nyquist.
+    correct_nyquist_x = cropped_to_even(w)
+    if not is_full and output_shape[w] % 2 == 0:
+        correct_nyquist_x = correct_nyquist_x or any(
+            output_shape[a] > 1 and cropped_to_even(a) for a in range(ndim - rank, w)
+        )
+    if correct_nyquist_x:
         # Half transforms are never centred along the width, so Nyquist is the last column. A full
         # centred transform has its zero frequency at width // 2 and Nyquist at index 0.
         if is_full:

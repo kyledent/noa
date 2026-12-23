@@ -202,13 +202,8 @@ def _ews_inverse_diameter(ews_radius, ct):
         raise ValueError("ews_radius should be one value or the two (y, x) values")
     if not np.any(radius != 0):
         return None  # noa: {0, 0}, the slices are projections
-    if np.any(radius == 0):
-        raise NotImplementedError(
-            "an Ewald-sphere radius with one zero component is not supported: noa computes "
-            "1 / (2 * radius) for both components as soon as one is non-zero"
-        )
-    radius = radius.astype(ct)
-    return ct(1) / (ct(2) * radius[0]), ct(1) / (ct(2) * radius[1])
+    # An axis with a radius of zero has no curvature.
+    return tuple(ct(1) / (ct(2) * r) if r != 0 else ct(0) for r in radius.astype(ct))
 
 
 def _target_shape(target_shape, grid: tuple[int, int, int]) -> tuple[int, int, int]:
@@ -392,7 +387,8 @@ def rasterize_central_slices_3d(
         voxels (None, or any zero entry: the volume's).
     ews_radius:
         Radius of the Ewald sphere in 1/pixels (pixel size / wavelength), one value or (y, x);
-        None or zeros for flat slices. A negative radius gives the other side of the sphere.
+        None or zeros for flat slices, and a zero along one axis for no curvature along that axis.
+        A negative radius gives the other side of the sphere.
 
     Returns
     -------
@@ -644,6 +640,7 @@ def insert_central_slices_3d(
         frequencies (None, or any zero entry: the volume's).
     ews_radius:
         Radius of the Ewald sphere in 1/pixels, one value or (y, x); None or zeros: flat slices.
+        A zero along one axis only: no curvature along that axis.
 
     Returns
     -------
@@ -790,6 +787,7 @@ def extract_central_slices_3d(
         voxels (None, or any zero entry: the volume's).
     ews_radius:
         Radius of the Ewald sphere in 1/pixels, one value or (y, x); None or zeros: flat slices.
+        A zero along one axis only: no curvature along that axis.
 
     Returns
     -------
@@ -968,6 +966,7 @@ def insert_and_extract_central_slices_3d(
         as they are with ``add_to_output``).
     ews_radius:
         Radius of the Ewald sphere in 1/pixels, one value or (y, x); None or zeros: flat slices.
+        A zero along one axis only: no curvature along that axis.
 
     Returns
     -------

@@ -15,6 +15,8 @@ PAIRS = [
     ((10, 12), (10, 8), 2), ((10, 12), (6, 12), 2), ((2, 10, 11), (2, 6, 7), 2),
     ((8, 10, 12), (4, 6, 8), 3), ((7, 9, 11), (4, 6, 8), 3), ((8, 9, 12), (5, 6, 7), 3),
     ((2, 8, 10, 12), (2, 5, 6, 7), 3), ((1, 10, 12), (1, 6, 8), 3),
+    ((8, 10, 12), (8, 6, 12), 3), ((8, 10, 12), (4, 10, 12), 3), ((2, 8, 10, 12), (2, 4, 6, 12), 3),
+    ((8, 10, 12), (5, 6, 12), 3),
 ]
 
 
@@ -113,22 +115,7 @@ def test_correct_nyquist_makes_the_half_spectrum_hermitian(xp, rng, big, small, 
         return float(abs(to_np(back) - to_np(spectrum)).max())
 
     fixed = nf.resize("h", h, big, small, rank=rank, correct_nyquist=True)
-    # noa corrects the width-Nyquist column only when the width itself is cropped. If the width
-    # is even and unchanged while another axis is cropped to an even size, the elements at
-    # (that axis' Nyquist, width Nyquist) are left as they are, and the half spectrum is still
-    # not Hermitian there. The port reproduces this; see the findings note in the fork's docs.
-    width_gap = (
-        small[-1] % 2 == 0
-        and small[-1] == big[-1]
-        and any(s % 2 == 0 and s < b for s, b in zip(small[-rank:-1], big[-rank:-1]))
-    )
-    if width_gap:
-        back = to_np(nf.r2c(nf.c2r(fixed, small, rank=rank), rank=rank))
-        residual = abs(back - to_np(fixed))
-        assert residual[..., :-1].max() < 1e-13
-        assert residual[..., -1].max() > 1e-4
-    else:
-        assert defect(fixed) < 1e-13
+    assert defect(fixed) < 1e-13  # also with an even width that is not cropped
     raw = nf.resize("h", h, big, small, rank=rank)
     if cropped_to_even:
         assert defect(raw) > 1e-4  # the control: without the correction the defect is real

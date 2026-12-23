@@ -69,7 +69,8 @@ def test_remap_matches_noa(xp, tmp_path, rng, shape, rank, dtype):
 @pytest.mark.parametrize(
     "big,small,rank",
     [((3, 16), (3, 10), 1), ((2, 10, 12), (2, 6, 8), 2), ((2, 9, 11), (2, 6, 8), 2), ((2, 10, 12), (2, 6, 12), 2),
-     ((8, 10, 12), (4, 6, 8), 3), ((2, 7, 9, 11), (2, 4, 6, 8), 3)],
+     ((8, 10, 12), (4, 6, 8), 3), ((2, 7, 9, 11), (2, 4, 6, 8), 3), ((8, 10, 12), (4, 6, 12), 3),
+     ((8, 10, 12), (8, 6, 12), 3), ((8, 10, 12), (4, 10, 12), 3)],
 )
 def test_resize_matches_noa(xp, tmp_path, rng, big, small, rank, layout, correct_nyquist):
     axes = tuple(range(len(big) - rank, len(big)))
