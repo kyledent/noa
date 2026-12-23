@@ -289,3 +289,51 @@ TEST_CASE("fft::resize, correct_nyquist averages each Hermitian pair once") {
         REQUIRE(test::allclose_abs_safe(result, expected, 1e-6));
     }
 }
+
+TEST_CASE("fft::resize, correct_nyquist with an even width that is not cropped") {
+    // Half transforms with an even width store the x-Nyquist column, where both elements of the Hermitian pairs
+    // are stored. Cropping only the height or depth to an even size should also correct this column.
+    std::vector<Device> devices{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    const auto input_shape = Shape4{2, 10, 12, 14};
+    const auto [rank, output_shape] = GENERATE(
+        std::pair{usize{2}, Shape4{2, 10, 6, 14}},
+        std::pair{usize{2}, Shape4{2, 10, 6, 8}},
+        std::pair{usize{3}, Shape4{2, 10, 6, 14}},
+        std::pair{usize{3}, Shape4{2, 6, 12, 14}},
+        std::pair{usize{3}, Shape4{2, 6, 6, 14}},
+        std::pair{usize{3}, Shape4{2, 5, 6, 14}},
+        std::pair{usize{3}, Shape4{2, 6, 6, 8}});
+    INFO("rank=" << rank << ", output_shape=" << output_shape);
+
+    for (auto& device: devices) {
+        const auto stream = StreamGuard(device);
+        const auto options = ArrayOption(device, Allocator::MANAGED);
+        INFO(device);
+
+        const Array real = noa::random(noa::Uniform<f64>{-50, 50}, input_shape, options);
+        const Array rfft = nf::r2c(real, {.rank = rank});
+        const auto resize_options = nf::ResizeOptions{.rank = rank, .correct_nyquist = true};
+        const Array cropped = nf::resize<"h2h">(rfft, input_shape, output_shape, resize_options);
+
+        // The result should be the transform of a real array.
+        const Array round_trip = nf::r2c(nf::c2r(cropped.copy(), output_shape, {.rank = rank}), {.rank = rank});
+        CHECK(test::allclose_abs(cropped, round_trip, 1e-8));
+
+        // The columns with both elements of the Hermitian pairs should be the same as with the full transform.
+        // The others can differ at the new Y or Z Nyquist: their pair is not in the half transform to be averaged.
+        // This is also the case for the X Nyquist if the width is cropped: the full transform has the opposite column.
+        const Array full = nf::remap(nf::Layout::H2F, rfft, input_shape, {.rank = rank});
+        const Array full_cropped = nf::resize<"f2f">(full, input_shape, output_shape, resize_options);
+        const Array expected = nf::remap(nf::Layout::F2H, full_cropped, output_shape, {.rank = rank});
+        for (const isize column: {isize{0}, output_shape[3] / 2}) {
+            if (column > 0 and input_shape[3] != output_shape[3])
+                continue;
+            INFO("column=" << column);
+            CHECK(test::allclose_abs(
+                cropped.subregion(Ellipsis{}, column).copy(), expected.subregion(Ellipsis{}, column).copy(), 1e-8));
+        }
+    }
+}

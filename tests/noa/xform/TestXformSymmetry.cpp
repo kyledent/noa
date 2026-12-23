@@ -238,3 +238,36 @@ TEST_CASE("xform::symmetrize batched - cpu vs gpu") {
         REQUIRE(test::allclose_abs_safe(gpu_output, cpu_output, 5e-4));
     });
 }
+
+TEST_CASE("xform::symmetrize_2d, without matrices is like with identity matrices") {
+    std::vector<Device> devices{"cpu"};
+    if (Device::is_any_gpu())
+        devices.emplace_back("gpu");
+
+    const auto interp = GENERATE(as<Interp>{}, Interp::NEAREST, Interp::LINEAR, Interp::CUBIC, Interp::CUBIC_BSPLINE, Interp::LANCZOS4);
+    const auto output_shape = GENERATE(as<Shape<isize, 2>>{}, Shape<isize, 2>{32, 30}, Shape<isize, 2>{20, 48}, Shape<isize, 2>{50, 40});
+    INFO("interp=" << interp << ", output_shape=" << output_shape);
+    constexpr auto input_shape = Shape<isize, 2>{32, 30};
+    constexpr auto identity = Mat23<f32>::eye(1);
+
+    for (auto& device: devices) {
+        const auto stream = StreamGuard(device);
+        const auto options = ArrayOption(device, Allocator::MANAGED);
+        INFO(device);
+
+        // With a B-spline, the input is an array of coefficients.
+        const Array input = noa::random(noa::Uniform{-10.f, 10.f}, input_shape, options);
+        const auto symmetry = nx::Symmetry<f32, 2>("C2", options);
+        const Array output = noa::empty<f32>(output_shape, options);
+        const Array expected = noa::empty<f32>(output_shape, options);
+        nx::symmetrize_2d(input, expected, symmetry, {.interp = interp}, identity);
+        nx::symmetrize_2d(input, output, symmetry, {.interp = interp});
+        REQUIRE(test::allclose_abs(expected, output, 1e-4));
+
+        const auto texture = nx::Texture2D<f32, 2>(input, device, interp, {
+            .border = noa::Border::ZERO, .cvalue = 0.f, .prefilter = false});
+        noa::fill(output, 0.f);
+        nx::symmetrize_2d(texture, output, symmetry);
+        REQUIRE(test::allclose_abs(expected, output, 1e-4));
+    }
+}

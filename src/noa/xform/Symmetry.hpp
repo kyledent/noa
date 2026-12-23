@@ -179,7 +179,7 @@ namespace noa::xform::details {
 
             input_value_type value;
             if constexpr (nt::empty<post_inverse_affine_type> and nt::empty<pre_inverse_affine_type>) {
-                value = m_input[batched_indices]; // skip interpolation if possible
+                value = get_identity_(input_rd, coordinates); // skip interpolation if possible
             } else {
                 coordinates = transform_vector(m_post_inverse_affine_matrices[batches], coordinates);
 
@@ -199,6 +199,19 @@ namespace noa::xform::details {
             value *= m_symmetry_scaling;
 
             m_output[batched_indices] = static_cast<output_value_type>(value);
+        }
+
+    private:
+        // Interpolating at an integer coordinate returns the element at that index, so read it directly.
+        // The exception is the cubic B-spline, since the input is then an array of prefiltered coefficients.
+        // Like for the other terms, elements outside the input are zeros: the output can be larger than the input.
+        NOA_HD constexpr auto get_identity_(const auto& input, const Vec<coord_type, R>& coordinates) const -> input_value_type {
+            if constexpr (Interpolator::INTERP.is_almost_any(Interp::CUBIC_BSPLINE))
+                return m_interpolator.get(input, coordinates);
+            else if constexpr (nt::textureable_nd<std::decay_t<decltype(input)>, Border::ZERO, R>)
+                return interpolate_using_texture<Interp::NEAREST, Border::ZERO>(input, coordinates);
+            else
+                return interpolate<Interp::NEAREST, Border::ZERO>(input, coordinates, m_interpolator.shape(), input_value_type{});
         }
 
     private:
