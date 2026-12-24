@@ -319,3 +319,40 @@ TEMPLATE_TEST_CASE("signal::bandpass(), cpu vs gpu", "", f32, f64) {
     noa::signal::bandpass_2d<"h2h">({}, gpu_output, shape, {0.1, 0.1, 0.45, 0.05});
     REQUIRE(test::allclose_abs(cpu_output, gpu_output.to_cpu(), 5e-6));
 }
+
+namespace {
+    struct LinearFilter {
+        constexpr auto operator()(const Vec<f32, 2>& fftfreq) const -> f32 { return 2 * fftfreq[0] + fftfreq[1]; }
+    };
+}
+
+TEST_CASE("signal::filter_spectrum(), number of cpu threads") {
+    // The number of threads depends on the size, so go from one to several threads.
+    // Each thread has its own copy of the filter, which should get the same frequencies.
+    auto stream = StreamGuard(Device{}, Stream::DEFAULT);
+
+    for (isize size: {63, 127, 181, 256, 384, 512}) {
+        const auto shape = Shape<isize, 3>{2, size, size};
+        const auto input = noa::random<c32, 3>(noa::Uniform<f32>{-1, 2}, shape.rfft());
+
+        const auto run = [&](const auto& output_lowpass, const auto& output_filter) {
+            noa::signal::lowpass_2d<"h2hc">(input, output_lowpass, shape, {0.3, 0.1});
+            noa::signal::filter_spectrum_2d<"h2h">(input, output_filter, shape, LinearFilter{});
+        };
+
+        stream.set_thread_limit(1);
+        const auto expected_lowpass = noa::empty_like(input);
+        const auto expected_filter = noa::empty_like(input);
+        run(expected_lowpass, expected_filter);
+
+        for (i32 n_threads: {2, 5, 8}) {
+            INFO("shape=" << shape << ", n_threads=" << n_threads);
+            stream.set_thread_limit(n_threads);
+            const auto result_lowpass = noa::empty_like(input);
+            const auto result_filter = noa::empty_like(input);
+            run(result_lowpass, result_filter);
+            REQUIRE(test::allclose_abs(expected_lowpass, result_lowpass, 0.f));
+            REQUIRE(test::allclose_abs(expected_filter, result_filter, 0.f));
+        }
+    }
+}

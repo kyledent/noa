@@ -76,6 +76,11 @@ namespace noa::signal::details {
         nt::array_size_v<Input> == N and nt::array_size_v<Output> == N and
         N >= R and (REMAP.is_hx2hx() or REMAP.is_fx2fx());
 
+    /// Minimum number of indices given to one CPU thread. The iwise default (2^20) kept every spectrum up to 1024^2 on one
+    /// thread. This is low enough for small images to benefit from multiple threads, and high enough for the cheapest
+    /// filters (e.g. computing a hard mask, without input) not to be slowed down by the cost of waking up the threads.
+    inline constexpr isize FILTER_SPECTRUM_INDICES_PER_CPU_THREAD = 8'192;
+
     template<nf::Layout REMAP,
              nt::integer Index, nt::real Coord,
              usize B, usize R,
@@ -262,7 +267,10 @@ namespace noa::signal {
         using op_t = details::FilterSpectrum<REMAP, index_t, coord_t, B, R, input_t, output_t, std::decay_t<Filter>>;
         auto op = op_t(input_br, output_br, shape_r, NOA_FWD(filter), options.fftfreq_range.as<coord_t>());
 
-        iwise(output.shape(), output.device(), std::move(op), {}, NOA_FWD(input), NOA_FWD(output));
+        constexpr auto OPTIONS = IwiseCompileOptions{
+            .cpu_number_of_indices_per_threads = details::FILTER_SPECTRUM_INDICES_PER_CPU_THREAD,
+        };
+        iwise<OPTIONS>(output.shape(), output.device(), std::move(op), {}, NOA_FWD(input), NOA_FWD(output));
     }
 
     /// Filters 1d spectrum(s).
