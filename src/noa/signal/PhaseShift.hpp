@@ -7,6 +7,12 @@
 #include "noa/runtime/Iwise.hpp"
 
 namespace noa::signal::details {
+    /// Minimum number of indices given to one CPU thread. The iwise default (2^20) kept every transform up to 1024^2
+    /// on one thread, although the phase shift computes a sine and a cosine per index and only needs ~10k indices to
+    /// outweigh the cost of waking up a thread. Shifting by half the shape only changes signs, so it needs more.
+    inline constexpr isize PHASE_SHIFT_INDICES_PER_CPU_THREAD = 8'192;
+    inline constexpr isize PHASE_SHIFT_HALF_INDICES_PER_CPU_THREAD = 32'768;
+
     template<nf::Layout REMAP, usize B, usize R,
              nt::sinteger Index,
              nt::readable_nd_or_empty<B + R> Input,
@@ -271,7 +277,10 @@ namespace noa::signal {
                 const auto half_shifts = shape_r.vec.template as<coord_t>() / 2;
                 if (noa::allclose(abs(shifts), half_shifts)) {
                     using op_t = details::PhaseShiftHalf<REMAP, B, R, isize, iaccessor_t, oaccessor_t>;
-                    return noa::iwise(
+                    constexpr auto OPTIONS = noa::IwiseCompileOptions{
+                        .cpu_number_of_indices_per_threads = details::PHASE_SHIFT_HALF_INDICES_PER_CPU_THREAD,
+                    };
+                    return noa::iwise<OPTIONS>(
                         iwise_shape, output.device(), op_t(iaccessor, oaccessor, shape_r),
                         {}, NOA_FWD(input), NOA_FWD(output)
                     );
@@ -283,7 +292,10 @@ namespace noa::signal {
         using saccessor_t = decltype(saccessor);
         using op_t = details::PhaseShift<REMAP, isize, B, R, saccessor_t, iaccessor_t, oaccessor_t>;
         auto op = op_t(iaccessor, oaccessor, shape_r, saccessor, static_cast<coord_t>(fftfreq_cutoff));
-        noa::iwise(iwise_shape, output.device(), op, {}, NOA_FWD(input), NOA_FWD(output), NOA_FWD(shifts));
+        constexpr auto OPTIONS = noa::IwiseCompileOptions{
+            .cpu_number_of_indices_per_threads = details::PHASE_SHIFT_INDICES_PER_CPU_THREAD,
+        };
+        noa::iwise<OPTIONS>(iwise_shape, output.device(), op, {}, NOA_FWD(input), NOA_FWD(output), NOA_FWD(shifts));
     }
 
     template<nf::Layout REMAP, typename Output, typename Input = Output, usize N, typename Shift>

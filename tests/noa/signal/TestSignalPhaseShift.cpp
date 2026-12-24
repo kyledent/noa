@@ -306,3 +306,30 @@ TEMPLATE_TEST_CASE("signal::phase_shift{2|3}d(), cpu vs gpu", "", c32, c64) {
             run_full.template operator()<3>(shape);
     });
 }
+
+TEST_CASE("signal::phase_shift(), number of cpu threads") {
+    // The number of threads depends on the size, so go from one to several threads.
+    auto stream = StreamGuard(Device{}, Stream::DEFAULT);
+    const auto run = [&](const auto& input, const auto& shape, const auto& shift) {
+        stream.set_thread_limit(1);
+        const auto expected = noa::empty_like(input);
+        ns::phase_shift<"h2h">(input, expected, shape, shift);
+
+        for (i32 n_threads: {2, 5, 8}) {
+            INFO("shape=" << shape << ", shift=" << shift << ", n_threads=" << n_threads);
+            stream.set_thread_limit(n_threads);
+            const auto output = noa::empty_like(input);
+            ns::phase_shift<"h2h">(input, output, shape, shift);
+            REQUIRE(test::allclose_abs(expected, output, 0.f));
+        }
+    };
+
+    for (isize size: {63, 127, 128, 181, 256, 512}) {
+        const auto shape = Shape<isize, 3>{2, size, size};
+        const auto input = noa::random<c32, 3>(noa::Uniform<f32>{-1, 2}, shape.rfft());
+        run(input, shape, Vec{3.3f, -5.1f});
+        run(input, shape, Vec<f32, 2>::from_value(static_cast<f32>(size) / 2)); // specialized operator
+    }
+    const auto shape = Shape<isize, 3>{64, 65, 66};
+    run(noa::random<c32, 3>(noa::Uniform<f32>{-1, 2}, shape.rfft()), shape, Vec{1.7f, 3.3f, -5.1f});
+}
